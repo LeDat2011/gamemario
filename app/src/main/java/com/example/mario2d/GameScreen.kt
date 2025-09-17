@@ -49,8 +49,8 @@ private const val EPS = 0.5f
 private const val MONSTER_W = 50f
 private const val MONSTER_H = 50f
 private const val MONSTER_SPEED = 100f
-private const val BULLET_W = 8f
-private const val BULLET_H = 8f
+private const val BULLET_W = 12f
+private const val BULLET_H = 12f
 private const val BULLET_SPEED = 400f
 /* ============================================ */
 
@@ -209,19 +209,26 @@ fun GameScreen(
                 Monster(400f, floorY - MONSTER_H, MONSTER_SPEED, true, 300f, 500f),
                 Monster(1000f, floorY - MONSTER_H, MONSTER_SPEED, true, 800f, 1200f),
                 Monster(1800f, floorY - MONSTER_H, -MONSTER_SPEED, true, 1700f, 2000f),
-                // Monsters trên thanh nhảy (2 con)
+                // Monsters trên thanh nhảy (5 con - thêm 3 con mới)
+                Monster(380f, floorY - 140f - MONSTER_H, MONSTER_SPEED, true, 360f, 360f + 140f - MONSTER_W), // Thanh đầu (360f, floorY - 140f, 140f, 24f)
                 Monster(640f, floorY - 240f - MONSTER_H, -MONSTER_SPEED, true, 620f, 620f + 140f - MONSTER_W), // Thanh cao (620f, floorY - 240f, 140f, 24f)
-                Monster(1870f, floorY - 260f - MONSTER_H, MONSTER_SPEED, true, 1850f, 1850f + 120f - MONSTER_W) // Thanh cuối (1850f, floorY - 260f, 120f, 24f)
+                Monster(1570f, floorY - 220f - MONSTER_H, MONSTER_SPEED, true, 1550f, 1550f + 160f - MONSTER_W), // Thanh giữa (1550f, floorY - 220f, 160f, 24f)
+                Monster(1870f, floorY - 260f - MONSTER_H, MONSTER_SPEED, true, 1850f, 1850f + 120f - MONSTER_W), // Thanh cuối (1850f, floorY - 260f, 120f, 24f)
+                Monster(2220f, floorY - 180f - MONSTER_H, -MONSTER_SPEED, true, 2200f, 2200f + 120f - MONSTER_W) // Thanh mới (2200f, floorY - 180f, 120f, 24f)
             )
             Level.HARD -> listOf(
                 // Monsters trên sàn
                 Monster(600f, floorY - MONSTER_H, MONSTER_SPEED, true, 500f, 800f),
                 Monster(1400f, floorY - MONSTER_H, MONSTER_SPEED, true, 1300f, 1700f),
                 Monster(2500f, floorY - MONSTER_H, -MONSTER_SPEED, true, 2400f, 2800f),
-                // Monsters trên thanh nhảy (2 con khó nhất)
+                // Monsters trên thanh nhảy (7 con - thêm 4 con mới)
+                Monster(440f, floorY - 180f - MONSTER_H, MONSTER_SPEED, true, 420f, 420f + 110f - MONSTER_W), // Thanh đầu (420f, floorY - 180f, 110f, 22f)
+                Monster(740f, floorY - 260f - MONSTER_H, -MONSTER_SPEED, true, 720f, 720f + 100f - MONSTER_W), // Thanh thứ 2 (720f, floorY - 260f, 100f, 22f)
                 Monster(1020f, floorY - 320f - MONSTER_H, MONSTER_SPEED, true, 1000f, 1000f + 90f - MONSTER_W), // Thanh cao nhất (1000f, floorY - 320f, 90f, 22f)
                 Monster(1320f, floorY - 220f - MONSTER_H, -MONSTER_SPEED, true, 1300f, 1300f + 100f - MONSTER_W), // Thanh giữa (1300f, floorY - 220f, 100f, 22f)
-                Monster(2770f, floorY - 260f - MONSTER_H, -MONSTER_SPEED, true, 2750f, 2750f + 80f - MONSTER_W) // Thanh cuối (2750f, floorY - 260f, 80f, 20f)
+                Monster(1620f, floorY - 280f - MONSTER_H, MONSTER_SPEED, true, 1600f, 1600f + 100f - MONSTER_W), // Thanh thứ 5 (1600f, floorY - 280f, 100f, 22f)
+                Monster(2770f, floorY - 260f - MONSTER_H, -MONSTER_SPEED, true, 2750f, 2750f + 80f - MONSTER_W), // Thanh cuối cũ (2750f, floorY - 260f, 80f, 20f)
+                Monster(3420f, floorY - 160f - MONSTER_H, MONSTER_SPEED, true, 3400f, 3400f + 140f - MONSTER_W) // Thanh mới cuối (3400f, floorY - 160f, 140f, 22f)
             )
         }
     }
@@ -252,7 +259,7 @@ fun GameScreen(
         val floorY = remember(screenH) { WORLD_FLOOR_Y_BASE + (screenH - WORLD_FLOOR_Y_BASE) * 0.5f }
         LaunchedEffect(floorY, level) { resetGame(floorY) }
 
-        // Map theo level
+        // Map theo level (cached for performance)
         val platforms = remember(floorY, level) {
             when (level) {
                 Level.EASY -> buildList {
@@ -335,7 +342,8 @@ fun GameScreen(
                     if (last == 0L) { last = t; return@withFrameNanos }
                     val dt = min((t - last) / 1_000_000_000f, 1f / 30f); last = t
                     if (!hasWon && !isDead) elapsed += dt
-                    gameFrame++ // Force recomposition every frame
+                    // Optimized: Only update gameFrame when needed for debugging
+                    if (isDead || hasWon) gameFrame++
 
                     // Player movement and actions
                     vx = when {
@@ -359,10 +367,10 @@ fun GameScreen(
                     if (!hasWon) vy = min(vy + GRAVITY * dt, MAX_DY)
 
                     var newPx = px + vx * dt
-                    val boundsX = Box(newPx, py, PLAYER_W, PLAYER_H)
                     var collidedX = false
                     var fixX = px
-                    if (!hasWon) {
+                    if (!hasWon && abs(vx) > 0.01f) { // Only check collision if actually moving
+                        val boundsX = Box(newPx, py, PLAYER_W, PLAYER_H)
                         for (p in platforms) if (boundsX.intersects(p)) {
                             collidedX = true
                             fixX = if (vx > 0f) p.x - PLAYER_W - EPS else p.x + p.w + EPS
@@ -373,12 +381,12 @@ fun GameScreen(
                     if (collidedX) vx = 0f
 
                     var newPy = py + vy * dt
-                    val boundsY = Box(px, newPy, PLAYER_W, PLAYER_H)
                     var collidedY = false
                     var groundedNow = false
                     var fixY = py
                     var bestPen = Float.MAX_VALUE
-                    if (!hasWon) {
+                    if (!hasWon && abs(vy) > 0.01f) { // Only check collision if actually moving vertically
+                        val boundsY = Box(px, newPy, PLAYER_W, PLAYER_H)
                         for (p in platforms) if (boundsY.intersects(p)) {
                             collidedY = true
                             if (vy > 0f) {
@@ -410,25 +418,28 @@ fun GameScreen(
                         }
                     }
 
-                    // Update bullets
-                    bullets = bullets.filter { bullet ->
-                        bullet.update(dt)
-                        // Keep bullets that are still on screen
-                        bullet.x > camX - 100f && bullet.x < camX + 1000f && bullet.active
-                    }
-
-                    // Bullet vs Monster collision
-                    if (!hasWon && !isDead) {
-                        for (bullet in bullets) {
-                            for (monster in monsters) {
-                                if (bullet.active && monster.alive && bullet.getBox().intersects(monster.getBox())) {
-                                    bullet.active = false
-                                    monster.alive = false
-                                    break
+                    // Update bullets (optimized)
+                    if (bullets.isNotEmpty()) {
+                        bullets.forEach { it.update(dt) }
+                        
+                        // Bullet vs Monster collision and cleanup in single pass
+                        if (!hasWon && !isDead) {
+                            val aliveMonstersList = monsters.filter { it.alive }
+                            for (bullet in bullets.filter { it.active }) {
+                                for (monster in aliveMonstersList) {
+                                    if (bullet.getBox().intersects(monster.getBox())) {
+                                        bullet.active = false
+                                        monster.alive = false
+                                        break
+                                    }
                                 }
                             }
                         }
-                        bullets = bullets.filter { it.active }
+                        
+                        // Filter bullets (screen bounds + active check)
+                        bullets = bullets.filter { bullet ->
+                            bullet.active && bullet.x > camX - 100f && bullet.x < camX + 1000f
+                        }
                     }
 
                     // Player vs Monster collision (death)
@@ -511,31 +522,32 @@ fun GameScreen(
                 drawRect(Color(0xFFFF6B6B), topLeft = Offset(goalLeft + goal.w, goal.y), size = Size(24f, 14f))
             }
 
-            // Draw monsters
-            monsters.forEach { monster ->
-                if (monster.alive) {
-                    val monsterLeft = monster.x - camX
-                    if (monsterLeft + MONSTER_W >= 0f && monsterLeft <= size.width) {
-                        drawRect(
-                            Color(0xFF8B0000), // Dark red for monsters
-                            topLeft = Offset(monsterLeft, monster.y),
-                            size = Size(MONSTER_W, MONSTER_H)
-                        )
-                        // Simple eyes
-                        drawRect(Color.White, topLeft = Offset(monsterLeft + 10f, monster.y + 10f), size = Size(8f, 8f))
-                        drawRect(Color.White, topLeft = Offset(monsterLeft + 32f, monster.y + 10f), size = Size(8f, 8f))
-                    }
-                }
+            // Draw monsters (optimized with pre-filtering)
+            val visibleMonsters = monsters.filter { monster ->
+                monster.alive && (monster.x - camX + MONSTER_W >= 0f) && (monster.x - camX <= size.width)
+            }
+            visibleMonsters.forEach { monster ->
+                val monsterLeft = monster.x - camX
+                drawRect(
+                    Color(0xFF8B0000), // Dark red for monsters
+                    topLeft = Offset(monsterLeft, monster.y),
+                    size = Size(MONSTER_W, MONSTER_H)
+                )
+                // Simple eyes
+                drawRect(Color.White, topLeft = Offset(monsterLeft + 10f, monster.y + 10f), size = Size(8f, 8f))
+                drawRect(Color.White, topLeft = Offset(monsterLeft + 32f, monster.y + 10f), size = Size(8f, 8f))
             }
 
-            // Draw bullets
-            bullets.forEach { bullet ->
-                if (bullet.active) {
-                    val bulletLeft = bullet.x - camX
-                    if (bulletLeft + BULLET_W >= 0f && bulletLeft <= size.width) {
-                        drawRect(Color.Yellow, topLeft = Offset(bulletLeft, bullet.y), size = Size(BULLET_W, BULLET_H))
-                    }
-                }
+            // Draw bullets (optimized with pre-filtering)
+            val visibleBullets = bullets.filter { bullet ->
+                bullet.active && (bullet.x - camX + BULLET_W >= 0f) && (bullet.x - camX <= size.width)
+            }
+            visibleBullets.forEach { bullet ->
+                val bulletLeft = bullet.x - camX
+                // Vẽ đạn với viền để rõ nét hơn
+                drawRect(Color(0xFFFFD700), topLeft = Offset(bulletLeft, bullet.y), size = Size(BULLET_W, BULLET_H)) // Vàng sáng
+                drawRect(Color(0xFFFFA500), topLeft = Offset(bulletLeft + 1f, bullet.y + 1f), size = Size(BULLET_W - 2f, BULLET_H - 2f)) // Cam trong
+                drawRect(Color.White, topLeft = Offset(bulletLeft + 2f, bullet.y + 2f), size = Size(BULLET_W - 4f, BULLET_H - 4f)) // Trắng giữa
             }
 
             // Draw player
@@ -614,20 +626,20 @@ fun GameScreen(
         }
 
         if (DEBUG_OVERLAY) {
-            val okPlayer = playerImg != null; val okBg = bgImg != null
-            val aliveMonsters = monsters.count { it.alive }
-            val activeBullets = bullets.count { it.active }
+            // Optimized: Cache expensive operations and only update when game state changes
+            val debugInfo = remember(monsters.size, bullets.size, level, isDead, hasWon) {
+                val okPlayer = playerImg != null; val okBg = bgImg != null
+                val aliveMonsters = monsters.count { it.alive }
+                val activeBullets = bullets.count { it.active }
+                "Level=$level | player=${if (okPlayer) "OK" else "missing"} | bg=${if (okBg) "OK" else "missing"}\n" +
+                "Monsters: $aliveMonsters | Bullets: $activeBullets | Frame: $gameFrame"
+            }
             Box(Modifier.fillMaxSize()) {
-                Column(Modifier.align(Alignment.BottomStart).padding(8.dp)) {
-                    Text(
-                        text = "Level=$level | player=${if (okPlayer) "OK" else "missing"} | bg=${if (okBg) "OK" else "missing"}",
-                        color = Color.White
-                    )
-                    Text(
-                        text = "Monsters: $aliveMonsters | Bullets: $activeBullets | Frame: $gameFrame",
-                        color = Color.White
-                    )
-                }
+                Text(
+                    text = debugInfo,
+                    color = Color.White,
+                    modifier = Modifier.align(Alignment.BottomStart).padding(8.dp)
+                )
             }
         }
     }
