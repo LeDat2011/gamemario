@@ -13,6 +13,10 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.ContentScale
+import coil.compose.AsyncImage
+import coil.request.ImageRequest
+import coil.decode.GifDecoder
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -40,6 +44,14 @@ private const val MAX_DY = 2600f
 private const val WORLD_FLOOR_Y_BASE = 480f
 private const val DEBUG_OVERLAY = true
 private const val EPS = 0.5f
+
+// Monster & Bullet config
+private const val MONSTER_W = 50f
+private const val MONSTER_H = 50f
+private const val MONSTER_SPEED = 100f
+private const val BULLET_W = 8f
+private const val BULLET_H = 8f
+private const val BULLET_SPEED = 400f
 /* ============================================ */
 
 private data class Box(var x: Float, var y: Float, var w: Float, var h: Float) {
@@ -47,6 +59,84 @@ private data class Box(var x: Float, var y: Float, var w: Float, var h: Float) {
         return x < other.x + other.w && x + w > other.x &&
                 y < other.y + other.h && y + h > other.y
     }
+}
+
+// Monster class with wall collision detection
+private class Monster(
+    var x: Float,
+    var y: Float,
+    var vx: Float = MONSTER_SPEED,
+    var alive: Boolean = true,
+    val startX: Float = x,
+    val endX: Float = x + 200f
+) {
+    fun update(dt: Float, platforms: List<Box>, floorY: Float) {
+        if (!alive) return
+        
+        // Calculate next position
+        val nextX = x + vx * dt
+        val nextBox = Box(nextX, y, MONSTER_W, MONSTER_H)
+        
+        // Check if monster will fall into pit (no platform below next position)
+        var hasFloorSupport = false
+        val checkBox = Box(nextX, y + MONSTER_H, MONSTER_W, 10f) // Check area below monster
+        
+        for (platform in platforms) {
+            if (checkBox.intersects(platform) && platform.y >= floorY - 10f) {
+                // There's a floor platform below next position
+                hasFloorSupport = true
+                break
+            }
+        }
+        
+        // If no floor support, monster will die (fall into pit)
+        if (!hasFloorSupport) {
+            alive = false
+            return
+        }
+        
+        // Check collision with platforms (walls)
+        var hitWall = false
+        for (platform in platforms) {
+            if (nextBox.intersects(platform)) {
+                // Check if this is a side collision (wall), not floor collision
+                val currentBox = Box(x, y, MONSTER_W, MONSTER_H)
+                val isCurrentlyOnPlatform = currentBox.intersects(platform) && 
+                    (y + MONSTER_H - platform.y) < 10f // Currently standing on this platform
+                
+                if (!isCurrentlyOnPlatform) {
+                    // This is a wall collision, not a floor collision
+                    hitWall = true
+                    break
+                }
+            }
+        }
+        
+        // Check boundary limits as backup
+        val atBoundary = nextX <= startX || nextX >= endX - MONSTER_W
+        
+        if (hitWall || atBoundary) {
+            vx = -vx // Reverse direction
+        } else {
+            x = nextX // Move to next position
+        }
+    }
+    
+    fun getBox() = Box(x, y, MONSTER_W, MONSTER_H)
+}
+
+// Simple Bullet class  
+private class Bullet(
+    var x: Float,
+    var y: Float,
+    val vx: Float,
+    var active: Boolean = true
+) {
+    fun update(dt: Float) {
+        if (!active) return
+        x += vx * dt
+    }
+    fun getBox() = Box(x, y, BULLET_W, BULLET_H)
 }
 
 /* ===== Helpers ===== */
@@ -70,7 +160,7 @@ private fun DrawScope.drawImageScaledCompat(
 fun GameScreen(
     level: Level,
     onExitToMenu: () -> Unit = {},
-    onWin: (Float) -> Unit = {}
+    onWin: (Float) -> Unit = {}             
 ) {
     val ctx = LocalContext.current
     val density = LocalDensity.current
@@ -88,18 +178,76 @@ fun GameScreen(
     var leftPressed by remember { mutableStateOf(false) }
     var rightPressed by remember { mutableStateOf(false) }
     var jumpRequest by remember { mutableStateOf(false) }
+    var shootRequest by remember { mutableStateOf(false) }
+    var facingRight by remember { mutableStateOf(true) }
     var elapsed by remember(level) { mutableStateOf(0f) }
     var hasWon by remember(level) { mutableStateOf(false) }
+    var isDead by remember(level) { mutableStateOf(false) }
+    
+    // Game objects
+    var monsters by remember(level) { mutableStateOf(listOf<Monster>()) }
+    var bullets by remember(level) { mutableStateOf(listOf<Bullet>()) }
+    var gameFrame by remember { mutableStateOf(0L) }
 
     fun resetGame(floorY: Float) {
         px = 8f; py = floorY - PLAYER_H
         vx = 0f; vy = 0f; camX = 0f
         onGround = true
-        leftPressed = false; rightPressed = false; jumpRequest = false
-        elapsed = 0f; hasWon = false
+        leftPressed = false; rightPressed = false; jumpRequest = false; shootRequest = false
+        facingRight = true
+        elapsed = 0f; hasWon = false; isDead = false
+        bullets = emptyList()
+        
+        // Initialize monsters
+        monsters = when (level) {
+            Level.EASY -> listOf(
+                Monster(500f, floorY - MONSTER_H, MONSTER_SPEED, true, 400f, 700f),
+                Monster(1000f, floorY - MONSTER_H, -MONSTER_SPEED, true, 900f, 1200f)
+            )
+            Level.NORMAL -> listOf(
+                // Monsters trên sàn
+                Monster(400f, floorY - MONSTER_H, MONSTER_SPEED, true, 300f, 500f),
+                Monster(1000f, floorY - MONSTER_H, MONSTER_SPEED, true, 800f, 1200f),
+                Monster(1800f, floorY - MONSTER_H, -MONSTER_SPEED, true, 1700f, 2000f),
+                // Monsters trên thanh nhảy (2 con)
+                Monster(640f, floorY - 240f - MONSTER_H, -MONSTER_SPEED, true, 620f, 620f + 140f - MONSTER_W), // Thanh cao (620f, floorY - 240f, 140f, 24f)
+                Monster(1870f, floorY - 260f - MONSTER_H, MONSTER_SPEED, true, 1850f, 1850f + 120f - MONSTER_W) // Thanh cuối (1850f, floorY - 260f, 120f, 24f)
+            )
+            Level.HARD -> listOf(
+                // Monsters trên sàn
+                Monster(600f, floorY - MONSTER_H, MONSTER_SPEED, true, 500f, 800f),
+                Monster(1400f, floorY - MONSTER_H, MONSTER_SPEED, true, 1300f, 1700f),
+                Monster(2500f, floorY - MONSTER_H, -MONSTER_SPEED, true, 2400f, 2800f),
+                // Monsters trên thanh nhảy (2 con khó nhất)
+                Monster(1020f, floorY - 320f - MONSTER_H, MONSTER_SPEED, true, 1000f, 1000f + 90f - MONSTER_W), // Thanh cao nhất (1000f, floorY - 320f, 90f, 22f)
+                Monster(1320f, floorY - 220f - MONSTER_H, -MONSTER_SPEED, true, 1300f, 1300f + 100f - MONSTER_W), // Thanh giữa (1300f, floorY - 220f, 100f, 22f)
+                Monster(2770f, floorY - 260f - MONSTER_H, -MONSTER_SPEED, true, 2750f, 2750f + 80f - MONSTER_W) // Thanh cuối (2750f, floorY - 260f, 80f, 20f)
+            )
+        }
     }
 
-    BoxWithConstraints(Modifier.fillMaxSize().background(Color(0xFF0C1018))) {
+    Box(Modifier.fillMaxSize()) {
+        // Animated GIF Background - Sử dụng file GIF từ assets
+        val context = LocalContext.current
+        
+        // Debug: Thử cả local và online GIF để test
+        val useLocalGif = true // Đổi thành false để test GIF online
+        
+        AsyncImage(
+            model = ImageRequest.Builder(context)
+                .data(
+                    if (useLocalGif) "file:///android_asset/bg_animated.gif" 
+                    else "https://i.giphy.com/media/v1.Y2lkPTc5MGI3NjExaXVsMnF0YjcxNHZvbHJibHZhYzA5eWdtZHFxOWFqYW5jZjlmMGlxeCZlcD12MV9pbnRlcm5hbF9naWZfYnlfaWQmY3Q9Zw/3o7btPCcdNniyf0ArS/giphy.gif"
+                )
+                .decoderFactory(GifDecoder.Factory()) // Explicitly use GIF decoder
+                .crossfade(false) // Tắt crossfade để GIF hoạt động tốt hơn
+                .build(),
+            contentDescription = "Animated Background",
+            modifier = Modifier.fillMaxSize(),
+            contentScale = ContentScale.Crop
+        )
+        
+        BoxWithConstraints(Modifier.fillMaxSize()) {
         val screenH = with(density) { constraints.maxHeight.toFloat() }
         val floorY = remember(screenH) { WORLD_FLOOR_Y_BASE + (screenH - WORLD_FLOOR_Y_BASE) * 0.5f }
         LaunchedEffect(floorY, level) { resetGame(floorY) }
@@ -108,57 +256,106 @@ fun GameScreen(
         val platforms = remember(floorY, level) {
             when (level) {
                 Level.EASY -> buildList {
-                    add(Box(0f, floorY, 8000f, 64f))
-                    add(Box(360f, floorY - 120f, 200f, 24f))
-                    add(Box(720f, floorY - 180f, 200f, 24f))
-                    add(Box(1100f, floorY - 180f, 100f, 160f))
-                    add(Box(1500f, floorY - 160f, 280f, 24f))
+                    // Tường biên (mở rộng)
+                    add(Box(-50f, 0f, 50f, floorY + 100f)) // Tường trái
+                    add(Box(2200f, 0f, 50f, floorY + 100f)) // Tường phải - mở rộng thêm 400f
+                    // Sàn với 1 hố to
+                    add(Box(0f, floorY, 600f, 64f)) // Sàn đầu
+                    // HỐ DUY NHẤT: từ 600f đến 800f (rộng 200f - to hơn)
+                    add(Box(800f, floorY, 1400f, 64f)) // Sàn cuối kéo dài thêm (từ 800f đến 2200f)
+                    // Platforms
+                    add(Box(360f, floorY - 120f, 200f, 24f)) // Thanh nhảy - giữ nguyên
+                    add(Box(720f, floorY - 180f, 200f, 24f)) // Thanh nhảy - giữ nguyên (giúp nhảy qua hố)
+                    add(Box(1100f, floorY - 180f, 100f, 180f + 64f)) // Cột dày - kéo dài
+                    add(Box(1500f, floorY - 160f, 280f, 160f + 64f)) // Cột dày - kéo dài
+                    add(Box(1900f, floorY - 140f, 150f, 24f)) // Thanh nhảy mới
                 }
                 Level.NORMAL -> buildList {
-                    add(Box(0f, floorY, 7000f, 64f))
-                    add(Box(360f, floorY - 140f, 140f, 24f))
-                    add(Box(620f, floorY - 240f, 140f, 24f))
-                    add(Box(900f, floorY - 240f, 80f, 200f))
-                    add(Box(1200f, floorY - 160f, 240f, 24f))
-                    add(Box(1550f, floorY - 220f, 160f, 24f))
-                    add(Box(1850f, floorY - 260f, 120f, 24f))
+                    // Tường biên (mở rộng)
+                    add(Box(-50f, 0f, 50f, floorY + 100f)) // Tường trái
+                    add(Box(2600f, 0f, 50f, floorY + 100f)) // Tường phải - mở rộng thêm 500f
+                    // Sàn với 2 hố to
+                    add(Box(0f, floorY, 500f, 64f)) // Sàn đầu
+                    // HỐ 1: từ 500f đến 750f (rộng 250f - to hơn)
+                    add(Box(750f, floorY, 550f, 64f)) // Sàn giữa
+                    // HỐ 2: từ 1300f đến 1600f (rộng 300f - rất to)
+                    add(Box(1600f, floorY, 1000f, 64f)) // Sàn cuối kéo dài thêm (từ 1600f đến 2600f)
+                    // Platforms
+                    add(Box(360f, floorY - 140f, 140f, 24f)) // Thanh nhảy - giữ nguyên
+                    add(Box(620f, floorY - 240f, 140f, 24f)) // Thanh nhảy - giúp qua hố 1
+                    add(Box(900f, floorY - 240f, 80f, 240f + 64f)) // Cột dày - kéo dài
+                    add(Box(1200f, floorY - 160f, 240f, 160f + 64f)) // Cột dày - kéo dài
+                    add(Box(1550f, floorY - 220f, 160f, 24f)) // Thanh nhảy - giúp qua hố 2
+                    add(Box(1850f, floorY - 260f, 120f, 24f)) // Thanh nhảy - giữ nguyên
+                    add(Box(2200f, floorY - 180f, 120f, 24f)) // Thanh nhảy mới
+                    add(Box(2400f, floorY - 200f, 100f, 24f)) // Thanh nhảy mới
                 }
                 Level.HARD -> buildList {
-                    add(Box(-200f, floorY, 9000f, 48f))
-                    add(Box(420f, floorY - 180f, 110f, 22f))
-                    add(Box(720f, floorY - 260f, 100f, 22f))
-                    add(Box(1000f, floorY - 320f, 90f, 22f))
-                    add(Box(1300f, floorY - 220f, 100f, 22f))
-                    add(Box(1600f, floorY - 280f, 100f, 22f))
-                    add(Box(1900f, floorY - 260f, 70f, 200f))
-                    add(Box(2150f, floorY - 300f, 70f, 240f))
-                    add(Box(2450f, floorY - 200f, 80f, 20f))
-                    add(Box(2600f, floorY - 230f, 80f, 20f))
-                    add(Box(2750f, floorY - 260f, 80f, 20f))
+                    // Tường biên (mở rộng)
+                    add(Box(-50f, 0f, 50f, floorY + 100f)) // Tường trái
+                    add(Box(3800f, 0f, 50f, floorY + 100f)) // Tường phải - mở rộng thêm 800f
+                    // Sàn với 2 hố cực to và nguy hiểm
+                    add(Box(0f, floorY, 800f, 48f)) // Sàn đầu dài
+                    // HỐ 1: từ 800f đến 1200f (rộng 400f - cực to)
+                    add(Box(1200f, floorY, 600f, 48f)) // Sàn giữa
+                    // HỐ 2: từ 1800f đến 2300f (rộng 500f - khổng lồ)
+                    add(Box(2300f, floorY, 1500f, 48f)) // Sàn cuối kéo dài thêm (từ 2300f đến 3800f)
+                    // Platforms
+                    add(Box(420f, floorY - 180f, 110f, 22f)) // Thanh nhảy - giữ nguyên
+                    add(Box(720f, floorY - 260f, 100f, 22f)) // Thanh nhảy - giữ nguyên
+                    add(Box(1000f, floorY - 320f, 90f, 22f)) // Thanh nhảy - giúp qua hố 1
+                    add(Box(1300f, floorY - 220f, 100f, 22f)) // Thanh nhảy - giữ nguyên
+                    add(Box(1600f, floorY - 280f, 100f, 22f)) // Thanh nhảy - giữ nguyên
+                    add(Box(1900f, floorY - 260f, 70f, 260f + 48f)) // Cột dày - kéo dài
+                    add(Box(2150f, floorY - 300f, 70f, 300f + 48f)) // Cột dày - giúp qua hố 2
+                    add(Box(2450f, floorY - 200f, 80f, 20f)) // Thanh nhảy - giữ nguyên
+                    add(Box(2600f, floorY - 230f, 80f, 20f)) // Thanh nhảy - giữ nguyên
+                    add(Box(2750f, floorY - 260f, 80f, 20f)) // Thanh nhảy - giữ nguyên
+                    add(Box(3000f, floorY - 180f, 120f, 22f)) // Thanh nhảy mới
+                    add(Box(3200f, floorY - 220f, 100f, 22f)) // Thanh nhảy mới
+                    add(Box(3400f, floorY - 160f, 140f, 22f)) // Thanh nhảy mới
                 }
             }
         }
 
-        // Checkpoint/đích (đặt gần cuối)
-        val goal = remember(level, floorY) { Box(2200f, floorY - 120f, 40f, 120f) }
+        // Checkpoint/đích (đặt ở cuối sàn mở rộng, xa hơn)
+        val goal = remember(level, floorY) { 
+            when (level) {
+                Level.EASY -> Box(2100f, floorY - 64f, 40f, 64f)      // Xa hơn trên sàn cuối mở rộng
+                Level.NORMAL -> Box(2500f, floorY - 64f, 40f, 64f)    // Xa hơn trên sàn cuối mở rộng
+                Level.HARD -> Box(3700f, floorY - 48f, 40f, 48f)      // Xa hơn trên sàn cuối mở rộng
+            }
+        }
 
-        // Game loop
-        LaunchedEffect(level) {
+        // Game loop - continuous animation
+        LaunchedEffect(Unit) {
             var last = 0L
             while (true) {
                 withFrameNanos { t ->
                     if (last == 0L) { last = t; return@withFrameNanos }
                     val dt = min((t - last) / 1_000_000_000f, 1f / 30f); last = t
-                    if (!hasWon) elapsed += dt
+                    if (!hasWon && !isDead) elapsed += dt
+                    gameFrame++ // Force recomposition every frame
 
+                    // Player movement and actions
                     vx = when {
-                        hasWon -> 0f
-                        leftPressed && !rightPressed -> -MOVE_SPEED
-                        rightPressed && !leftPressed -> MOVE_SPEED
+                        hasWon || isDead -> 0f
+                        leftPressed && !rightPressed -> { facingRight = false; -MOVE_SPEED }
+                        rightPressed && !leftPressed -> { facingRight = true; MOVE_SPEED }
                         else -> 0f
                     }
-                    if (!hasWon && jumpRequest && onGround) { vy = JUMP_VELOCITY; onGround = false }
+                    
+                    if (!hasWon && !isDead && jumpRequest && onGround) { vy = JUMP_VELOCITY; onGround = false }
                     jumpRequest = false
+                    
+                    // Shooting
+                    if (!hasWon && !isDead && shootRequest) {
+                        val bulletVx = if (facingRight) BULLET_SPEED else -BULLET_SPEED
+                        val bulletX = px + if (facingRight) PLAYER_W else 0f
+                        val bulletY = py + PLAYER_H / 2f
+                        bullets = bullets + Bullet(bulletX, bulletY, bulletVx)
+                    }
+                    shootRequest = false
                     if (!hasWon) vy = min(vy + GRAVITY * dt, MAX_DY)
 
                     var newPx = px + vx * dt
@@ -197,10 +394,60 @@ fun GameScreen(
                     if (collidedY) vy = 0f
                     onGround = groundedNow
 
-                    val targetCam = max(0f, px - 320f)
+                    // Camera limits based on extended level walls
+                    val maxCamX = when (level) {
+                        Level.EASY -> 2200f - 640f    // Tường phải mở rộng - screen width
+                        Level.NORMAL -> 2600f - 640f  // Tường phải mở rộng - screen width
+                        Level.HARD -> 3800f - 640f    // Tường phải mở rộng - screen width
+                    }
+                    val targetCam = max(0f, min(px - 320f, maxCamX))
                     camX += (targetCam - camX) * min(1f, dt * 6f)
 
-                    if (!hasWon && Box(px, py, PLAYER_W, PLAYER_H).intersects(goal)) {
+                    // Update monsters - always move regardless of user input
+                    monsters.forEach { monster ->
+                        if (!hasWon && monster.alive) {
+                            monster.update(dt, platforms, floorY)
+                        }
+                    }
+
+                    // Update bullets
+                    bullets = bullets.filter { bullet ->
+                        bullet.update(dt)
+                        // Keep bullets that are still on screen
+                        bullet.x > camX - 100f && bullet.x < camX + 1000f && bullet.active
+                    }
+
+                    // Bullet vs Monster collision
+                    if (!hasWon && !isDead) {
+                        for (bullet in bullets) {
+                            for (monster in monsters) {
+                                if (bullet.active && monster.alive && bullet.getBox().intersects(monster.getBox())) {
+                                    bullet.active = false
+                                    monster.alive = false
+                                    break
+                                }
+                            }
+                        }
+                        bullets = bullets.filter { it.active }
+                    }
+
+                    // Player vs Monster collision (death)
+                    if (!hasWon && !isDead) {
+                        val playerBox = Box(px, py, PLAYER_W, PLAYER_H)
+                        for (monster in monsters) {
+                            if (monster.alive && playerBox.intersects(monster.getBox())) {
+                                isDead = true
+                                break
+                            }
+                        }
+                    }
+
+                    // Check if player fell into pit (below floor level)
+                    if (!hasWon && !isDead && py + PLAYER_H > floorY + 100f) {
+                        isDead = true
+                    }
+
+                    if (!hasWon && !isDead && Box(px, py, PLAYER_W, PLAYER_H).intersects(goal)) {
                         hasWon = true
                     }
                 }
@@ -209,25 +456,53 @@ fun GameScreen(
 
         // Render
         Canvas(Modifier.fillMaxSize()) {
-            // Background (parallax + tile)
-            bgImg?.let { img ->
-                val scale = size.height / img.height
-                val tileW = img.width * scale
-                val parallaxX = camX * 0.30f
-                val startX = -((parallaxX % tileW) + tileW) % tileW
-                var x = startX
-                while (x < size.width) {
-                    drawImageScaledCompat(img, x, 0f, tileW, size.height)
-                    x += tileW
-                }
-            } ?: run { drawRect(Color(0xFF93C5FD)) }
+            // Background is now handled by AsyncImage (GIF)
 
             val grass = Color(0xFF22C55E); val darkGrass = Color(0xFF166534)
+            val wallColor = Color(0xFF64748B); val wallDark = Color(0xFF334155)
+            
             platforms.forEach { p ->
                 val left = p.x - camX
                 if (left + p.w < 0f || left > size.width) return@forEach
-                drawRect(grass, topLeft = Offset(left, p.y), size = Size(p.w, p.h))
-                drawRect(darkGrass, topLeft = Offset(left, p.y), size = Size(p.w, 6f))
+                
+                // Kiểm tra xem có phải là tường không (tường có chiều cao lớn hơn 100f)
+                if (p.h > 100f && p.w <= 50f) {
+                    // Vẽ tường
+                    drawRect(wallColor, topLeft = Offset(left, p.y), size = Size(p.w, p.h))
+                    drawRect(wallDark, topLeft = Offset(left, p.y), size = Size(6f, p.h))
+                    drawRect(wallDark, topLeft = Offset(left + p.w - 6f, p.y), size = Size(6f, p.h))
+                } else {
+                    // Vẽ platform thường
+                    drawRect(grass, topLeft = Offset(left, p.y), size = Size(p.w, p.h))
+                    drawRect(darkGrass, topLeft = Offset(left, p.y), size = Size(p.w, 6f))
+                }
+            }
+
+            // Draw death pits (hố tử thần)
+            val pitColor = Color(0xFF1A1A1A) // Màu đen đậm cho hố
+            val pitEdgeColor = Color(0xFF8B0000) // Viền đỏ đậm
+            val pitDepth = 200f
+            
+            // Tìm các khoảng trống giữa platforms để vẽ hố
+            val floorPlatforms = platforms.filter { it.y >= floorY - 10f && it.h < 100f } // Chỉ lấy sàn, không lấy tường
+            val sortedPlatforms = floorPlatforms.sortedBy { it.x }
+            
+            for (i in 0 until sortedPlatforms.size - 1) {
+                val currentPlatform = sortedPlatforms[i]
+                val nextPlatform = sortedPlatforms[i + 1]
+                val gapStart = currentPlatform.x + currentPlatform.w
+                val gapEnd = nextPlatform.x
+                val gapWidth = gapEnd - gapStart
+                
+                if (gapWidth > 50f) { // Chỉ vẽ hố nếu khoảng trống đủ lớn
+                    val pitLeft = gapStart - camX
+                    if (pitLeft + gapWidth >= 0f && pitLeft <= size.width) {
+                        // Vẽ hố
+                        drawRect(pitColor, topLeft = Offset(pitLeft, floorY), size = Size(gapWidth, pitDepth))
+                        // Vẽ viền hố
+                        drawRect(pitEdgeColor, topLeft = Offset(pitLeft, floorY), size = Size(gapWidth, 4f))
+                    }
+                }
             }
 
             val goalLeft = goal.x - camX
@@ -236,19 +511,53 @@ fun GameScreen(
                 drawRect(Color(0xFFFF6B6B), topLeft = Offset(goalLeft + goal.w, goal.y), size = Size(24f, 14f))
             }
 
+            // Draw monsters
+            monsters.forEach { monster ->
+                if (monster.alive) {
+                    val monsterLeft = monster.x - camX
+                    if (monsterLeft + MONSTER_W >= 0f && monsterLeft <= size.width) {
+                        drawRect(
+                            Color(0xFF8B0000), // Dark red for monsters
+                            topLeft = Offset(monsterLeft, monster.y),
+                            size = Size(MONSTER_W, MONSTER_H)
+                        )
+                        // Simple eyes
+                        drawRect(Color.White, topLeft = Offset(monsterLeft + 10f, monster.y + 10f), size = Size(8f, 8f))
+                        drawRect(Color.White, topLeft = Offset(monsterLeft + 32f, monster.y + 10f), size = Size(8f, 8f))
+                    }
+                }
+            }
+
+            // Draw bullets
+            bullets.forEach { bullet ->
+                if (bullet.active) {
+                    val bulletLeft = bullet.x - camX
+                    if (bulletLeft + BULLET_W >= 0f && bulletLeft <= size.width) {
+                        drawRect(Color.Yellow, topLeft = Offset(bulletLeft, bullet.y), size = Size(BULLET_W, BULLET_H))
+                    }
+                }
+            }
+
+            // Draw player
             val playerLeft = px - camX
-            playerImg?.let { drawImageScaledCompat(it, playerLeft, py, PLAYER_W, PLAYER_H) }
-                ?: run { drawRect(Color.Red, topLeft = Offset(playerLeft, py), size = Size(PLAYER_W, PLAYER_H)) }
+            if (!isDead) {
+                playerImg?.let { drawImageScaledCompat(it, playerLeft, py, PLAYER_W, PLAYER_H) }
+                    ?: run { drawRect(Color.Red, topLeft = Offset(playerLeft, py), size = Size(PLAYER_W, PLAYER_H)) }
+            } else {
+                // Dead player (gray)
+                drawRect(Color.Gray, topLeft = Offset(playerLeft, py), size = Size(PLAYER_W, PLAYER_H))
+            }
 
             drawRect(color = darkGrass, topLeft = Offset(0f, floorY + 80f),
                 size = Size(size.width, max(0f, size.height - floorY - 80f)))
         }
 
-        // ====== CONTROLS (nút ← → JUMP) ======
+        // ====== CONTROLS (nút ← → JUMP SHOOT) ======
         ControlsOverlay(
             onLeftChanged = { leftPressed = it },
             onRightChanged = { rightPressed = it },
-            onJumpPressed = { if (!hasWon) jumpRequest = true } // khóa nhảy nếu đã thắng
+            onJumpPressed = { if (!hasWon && !isDead) jumpRequest = true },
+            onShootPressed = { if (!hasWon && !isDead) shootRequest = true }
         )
 
         // HUD + Buttons
@@ -287,15 +596,41 @@ fun GameScreen(
             }
         }
 
-        if (DEBUG_OVERLAY) {
-            val okPlayer = playerImg != null; val okBg = bgImg != null
-            Box(Modifier.fillMaxSize()) {
-                Text(
-                    text = "Level=$level | player=${if (okPlayer) "OK" else "missing"} | bg=${if (okBg) "OK" else "missing"}",
-                    color = Color.White, modifier = Modifier.align(Alignment.BottomStart).padding(8.dp)
-                )
+        if (isDead) {
+            Box(Modifier.fillMaxSize().background(Color(0xCC000000)), contentAlignment = Alignment.Center) {
+                Card(shape = RoundedCornerShape(16.dp)) {
+                    Column(Modifier.padding(20.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text("💀 Game Over!", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold, color = Color.Red)
+                        Text("Bạn đã bị quái vật tiêu diệt!")
+                        Text("Thời gian sống: ${formatTime(elapsed)}")
+                        Spacer(Modifier.height(12.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Button(onClick = { resetGame(floorY) }) { Text("Chơi lại") }
+                            OutlinedButton(onClick = onExitToMenu) { Text("Về Menu") }
+                        }
+                    }
+                }
             }
         }
+
+        if (DEBUG_OVERLAY) {
+            val okPlayer = playerImg != null; val okBg = bgImg != null
+            val aliveMonsters = monsters.count { it.alive }
+            val activeBullets = bullets.count { it.active }
+            Box(Modifier.fillMaxSize()) {
+                Column(Modifier.align(Alignment.BottomStart).padding(8.dp)) {
+                    Text(
+                        text = "Level=$level | player=${if (okPlayer) "OK" else "missing"} | bg=${if (okBg) "OK" else "missing"}",
+                        color = Color.White
+                    )
+                    Text(
+                        text = "Monsters: $aliveMonsters | Bullets: $activeBullets | Frame: $gameFrame",
+                        color = Color.White
+                    )
+                }
+            }
+        }
+    }
     }
 }
 
@@ -304,7 +639,8 @@ fun GameScreen(
 private fun ControlsOverlay(
     onLeftChanged: (Boolean) -> Unit,
     onRightChanged: (Boolean) -> Unit,
-    onJumpPressed: () -> Unit
+    onJumpPressed: () -> Unit,
+    onShootPressed: () -> Unit
 ) {
     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
         Row(
@@ -317,7 +653,11 @@ private fun ControlsOverlay(
                 Spacer(Modifier.width(8.dp))
                 ControlButton("→", onPress = { onRightChanged(true) }, onRelease = { onRightChanged(false) })
             }
-            ControlButton("JUMP", onPress = { onJumpPressed() }, onRelease = { })
+            Row {
+                ControlButton("JUMP", onPress = { onJumpPressed() }, onRelease = { })
+                Spacer(Modifier.width(8.dp))
+                ControlButton("🔫", onPress = { onShootPressed() }, onRelease = { })
+            }
         }
     }
 }
