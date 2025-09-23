@@ -3,19 +3,23 @@
 package com.example.mario2d
 
 import android.graphics.BitmapFactory
+import android.media.MediaPlayer
 import android.view.MotionEvent
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.*
 import androidx.compose.runtime.withFrameNanos
+import androidx.compose.animation.core.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.ContentScale
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
+import coil.request.CachePolicy
 import coil.decode.GifDecoder
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
@@ -30,6 +34,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
@@ -42,7 +47,7 @@ private const val MOVE_SPEED = 260f
 private const val JUMP_VELOCITY = -1000f
 private const val MAX_DY = 2600f
 private const val WORLD_FLOOR_Y_BASE = 480f
-private const val DEBUG_OVERLAY = true
+private const val DEBUG_OVERLAY = false
 private const val EPS = 0.5f
 
 // Monster & Bullet config
@@ -160,7 +165,7 @@ private fun DrawScope.drawImageScaledCompat(
 fun GameScreen(
     level: Level,
     onExitToMenu: () -> Unit = {},
-    onWin: (Float) -> Unit = {}             
+    onWin: (Float) -> Unit = {}
 ) {
     val ctx = LocalContext.current
     val density = LocalDensity.current
@@ -188,6 +193,12 @@ fun GameScreen(
     var monsters by remember(level) { mutableStateOf(listOf<Monster>()) }
     var bullets by remember(level) { mutableStateOf(listOf<Bullet>()) }
     var gameFrame by remember { mutableStateOf(0L) }
+    var bgScrollOffset by remember { mutableFloatStateOf(0f) }
+    var isHittingWall by remember { mutableStateOf(false) }
+    var lastWallHitTime by remember { mutableFloatStateOf(0f) }
+    var musicStarted by remember { mutableStateOf(false) }
+    var musicMuted by remember { mutableStateOf(false) }
+    var allSoundsMuted by remember { mutableStateOf(false) }
 
     fun resetGame(floorY: Float) {
         px = 8f; py = floorY - PLAYER_H
@@ -196,6 +207,9 @@ fun GameScreen(
         leftPressed = false; rightPressed = false; jumpRequest = false; shootRequest = false
         facingRight = true
         elapsed = 0f; hasWon = false; isDead = false
+        isHittingWall = false; lastWallHitTime = 0f
+        musicStarted = false
+        musicMuted = false; allSoundsMuted = false
         bullets = emptyList()
         
         // Initialize monsters
@@ -209,50 +223,223 @@ fun GameScreen(
                 Monster(400f, floorY - MONSTER_H, MONSTER_SPEED, true, 300f, 500f),
                 Monster(1000f, floorY - MONSTER_H, MONSTER_SPEED, true, 800f, 1200f),
                 Monster(1800f, floorY - MONSTER_H, -MONSTER_SPEED, true, 1700f, 2000f),
-                // Monsters trên thanh nhảy (5 con - thêm 3 con mới)
-                Monster(380f, floorY - 140f - MONSTER_H, MONSTER_SPEED, true, 360f, 360f + 140f - MONSTER_W), // Thanh đầu (360f, floorY - 140f, 140f, 24f)
+                // Monsters trên thanh nhảy (chỉ 2 con)
                 Monster(640f, floorY - 240f - MONSTER_H, -MONSTER_SPEED, true, 620f, 620f + 140f - MONSTER_W), // Thanh cao (620f, floorY - 240f, 140f, 24f)
-                Monster(1570f, floorY - 220f - MONSTER_H, MONSTER_SPEED, true, 1550f, 1550f + 160f - MONSTER_W), // Thanh giữa (1550f, floorY - 220f, 160f, 24f)
-                Monster(1870f, floorY - 260f - MONSTER_H, MONSTER_SPEED, true, 1850f, 1850f + 120f - MONSTER_W), // Thanh cuối (1850f, floorY - 260f, 120f, 24f)
-                Monster(2220f, floorY - 180f - MONSTER_H, -MONSTER_SPEED, true, 2200f, 2200f + 120f - MONSTER_W) // Thanh mới (2200f, floorY - 180f, 120f, 24f)
+                Monster(1870f, floorY - 260f - MONSTER_H, MONSTER_SPEED, true, 1850f, 1850f + 120f - MONSTER_W) // Thanh cuối (1850f, floorY - 260f, 120f, 24f)
             )
             Level.HARD -> listOf(
                 // Monsters trên sàn
                 Monster(600f, floorY - MONSTER_H, MONSTER_SPEED, true, 500f, 800f),
                 Monster(1400f, floorY - MONSTER_H, MONSTER_SPEED, true, 1300f, 1700f),
                 Monster(2500f, floorY - MONSTER_H, -MONSTER_SPEED, true, 2400f, 2800f),
-                // Monsters trên thanh nhảy (7 con - thêm 4 con mới)
-                Monster(440f, floorY - 180f - MONSTER_H, MONSTER_SPEED, true, 420f, 420f + 110f - MONSTER_W), // Thanh đầu (420f, floorY - 180f, 110f, 22f)
-                Monster(740f, floorY - 260f - MONSTER_H, -MONSTER_SPEED, true, 720f, 720f + 100f - MONSTER_W), // Thanh thứ 2 (720f, floorY - 260f, 100f, 22f)
+                // Monsters trên thanh nhảy (chỉ 2 con khó nhất)
                 Monster(1020f, floorY - 320f - MONSTER_H, MONSTER_SPEED, true, 1000f, 1000f + 90f - MONSTER_W), // Thanh cao nhất (1000f, floorY - 320f, 90f, 22f)
-                Monster(1320f, floorY - 220f - MONSTER_H, -MONSTER_SPEED, true, 1300f, 1300f + 100f - MONSTER_W), // Thanh giữa (1300f, floorY - 220f, 100f, 22f)
-                Monster(1620f, floorY - 280f - MONSTER_H, MONSTER_SPEED, true, 1600f, 1600f + 100f - MONSTER_W), // Thanh thứ 5 (1600f, floorY - 280f, 100f, 22f)
-                Monster(2770f, floorY - 260f - MONSTER_H, -MONSTER_SPEED, true, 2750f, 2750f + 80f - MONSTER_W), // Thanh cuối cũ (2750f, floorY - 260f, 80f, 20f)
-                Monster(3420f, floorY - 160f - MONSTER_H, MONSTER_SPEED, true, 3400f, 3400f + 140f - MONSTER_W) // Thanh mới cuối (3400f, floorY - 160f, 140f, 22f)
+                Monster(1620f, floorY - 280f - MONSTER_H, MONSTER_SPEED, true, 1600f, 1600f + 100f - MONSTER_W) // Thanh khó (1600f, floorY - 280f, 100f, 22f)
             )
         }
     }
 
-    Box(Modifier.fillMaxSize()) {
+        // Sử dụng toàn bộ màn hình - không có padding cho system bars
+        Box(Modifier.fillMaxSize()) {
         // Animated GIF Background - Sử dụng file GIF từ assets
         val context = LocalContext.current
         
-        // Debug: Thử cả local và online GIF để test
-        val useLocalGif = true // Đổi thành false để test GIF online
+        // Sound effects setup
+        val shootSound = remember {
+            MediaPlayer().apply {
+                try {
+                    val afd = context.assets.openFd("shoot_sound.mp3")
+                    setDataSource(afd.fileDescriptor, afd.startOffset, afd.length)
+                    afd.close()
+                    prepare()
+                } catch (e: Exception) {
+                    e.printStackTrace()
+                }
+            }
+        }
         
-        AsyncImage(
-            model = ImageRequest.Builder(context)
-                .data(
-                    if (useLocalGif) "file:///android_asset/bg_animated.gif" 
-                    else "https://i.giphy.com/media/v1.Y2lkPTc5MGI3NjExaXVsMnF0YjcxNHZvbHJibHZhYzA5eWdtZHFxOWFqYW5jZjlmMGlxeCZlcD12MV9pbnRlcm5hbF9naWZfYnlfaWQmY3Q9Zw/3o7btPCcdNniyf0ArS/giphy.gif"
-                )
-                .decoderFactory(GifDecoder.Factory()) // Explicitly use GIF decoder
-                .crossfade(false) // Tắt crossfade để GIF hoạt động tốt hơn
-                .build(),
-            contentDescription = "Animated Background",
-            modifier = Modifier.fillMaxSize(),
-            contentScale = ContentScale.Crop
-        )
+        val jumpSound = remember {
+            MediaPlayer().apply {
+                try {
+                    val afd = context.assets.openFd("jump_sound.mp3")
+                    setDataSource(afd.fileDescriptor, afd.startOffset, afd.length)
+                    afd.close()
+                    prepare()
+                } catch (e: Exception) {
+                    e.printStackTrace()
+                }
+            }
+        }
+        
+        val wallHitSound = remember {
+            MediaPlayer().apply {
+                try {
+                    val afd = context.assets.openFd("hit_the_wall.mp3")
+                    setDataSource(afd.fileDescriptor, afd.startOffset, afd.length)
+                    afd.close()
+                    prepare()
+                } catch (e: Exception) {
+                    e.printStackTrace()
+                }
+            }
+        }
+        
+        val backgroundMusic = remember {
+            MediaPlayer().apply {
+                try {
+                    val afd = context.assets.openFd("bg_soundtrack.mp3")
+                    setDataSource(afd.fileDescriptor, afd.startOffset, afd.length)
+                    afd.close()
+                    prepare()
+                    isLooping = true // Lặp lại nhạc nền
+                    setVolume(0.3f, 0.3f) // Âm lượng vừa phải để không át sound effects
+                } catch (e: Exception) {
+                    e.printStackTrace()
+                }
+            }
+        }
+        
+        // Cleanup MediaPlayer when composable is disposed
+        DisposableEffect(Unit) {
+            onDispose {
+                try {
+                    shootSound.release()
+                    jumpSound.release()
+                    wallHitSound.release()
+                    backgroundMusic.release()
+                } catch (e: Exception) {
+                    e.printStackTrace()
+                }
+            }
+        }
+        
+        // Function to play shoot sound
+        fun playShootSound() {
+            if (allSoundsMuted) return
+            try {
+                if (shootSound.isPlaying) {
+                    shootSound.seekTo(0) // Reset to beginning if already playing
+                } else {
+                    shootSound.start()
+                }
+            } catch (e: Exception) {
+                e.printStackTrace()
+            }
+        }
+        
+        // Function to play jump sound
+        fun playJumpSound() {
+            if (allSoundsMuted) return
+            try {
+                if (jumpSound.isPlaying) {
+                    jumpSound.seekTo(0) // Reset to beginning if already playing
+                } else {
+                    jumpSound.start()
+                }
+            } catch (e: Exception) {
+                e.printStackTrace()
+            }
+        }
+        
+        // Function to play wall hit sound
+        fun playWallHitSound() {
+            if (allSoundsMuted) return
+            try {
+                if (wallHitSound.isPlaying) {
+                    wallHitSound.seekTo(0) // Reset to beginning if already playing
+                } else {
+                    wallHitSound.start()
+                }
+            } catch (e: Exception) {
+                e.printStackTrace()
+            }
+        }
+        
+        // Function to start background music
+        fun startBackgroundMusic() {
+            if (musicMuted || allSoundsMuted) return
+            try {
+                if (!backgroundMusic.isPlaying) {
+                    backgroundMusic.start()
+                }
+            } catch (e: Exception) {
+                e.printStackTrace()
+            }
+        }
+        
+        // Function to stop background music
+        fun stopBackgroundMusic() {
+            try {
+                if (backgroundMusic.isPlaying) {
+                    backgroundMusic.pause()
+                }
+            } catch (e: Exception) {
+                e.printStackTrace()
+            }
+        }
+        
+        // Function to toggle background music
+        fun toggleBackgroundMusic() {
+            musicMuted = !musicMuted
+            if (musicMuted) {
+                stopBackgroundMusic()
+            } else if (!allSoundsMuted && musicStarted) {
+                startBackgroundMusic()
+            }
+        }
+        
+        // Function to toggle all sounds
+        fun toggleAllSounds() {
+            allSoundsMuted = !allSoundsMuted
+            if (allSoundsMuted) {
+                stopBackgroundMusic()
+            } else if (!musicMuted && musicStarted) {
+                startBackgroundMusic()
+            }
+        }
+        
+        // Background Auto-Scrolling - PNG Image seamless theo chiều rộng màn hình
+        BoxWithConstraints(
+            modifier = Modifier.fillMaxSize()
+        ) {
+            val densityLocal = LocalDensity.current
+            val screenWidthDp = maxWidth
+            val screenWidthPx = with(densityLocal) { screenWidthDp.toPx() }
+            val loopWidthPx = screenWidthPx // dùng đúng bề rộng màn hình để tránh chồng/đè
+            // đảm bảo offset luôn dương trong [0, loopWidth)
+            val rawOffset = bgScrollOffset % loopWidthPx
+            val offsetPx = if (rawOffset < 0f) rawOffset + loopWidthPx else rawOffset
+
+            // Vẽ 2 tấm nền kề nhau: vị trí -offset và -offset + width
+            fun pxToDp(value: Float) = with(densityLocal) { value.toDp() }
+
+            AsyncImage(
+                model = ImageRequest.Builder(context)
+                    .data(R.drawable.bg_img)
+                    .crossfade(false)
+                    .memoryCachePolicy(CachePolicy.ENABLED)
+                    .build(),
+                contentDescription = "Looping Background 0",
+                modifier = Modifier
+                    .width(screenWidthDp)
+                    .fillMaxHeight()
+                    .offset(x = pxToDp(-offsetPx)),
+                contentScale = ContentScale.FillBounds
+            )
+            AsyncImage(
+                model = ImageRequest.Builder(context)
+                    .data(R.drawable.bg_img)
+                    .crossfade(false)
+                    .memoryCachePolicy(CachePolicy.ENABLED)
+                    .build(),
+                contentDescription = "Looping Background 1",
+                modifier = Modifier
+                    .width(screenWidthDp)
+                    .fillMaxHeight()
+                    .offset(x = pxToDp(-offsetPx + loopWidthPx)),
+                contentScale = ContentScale.FillBounds
+            )
+        }
         
         BoxWithConstraints(Modifier.fillMaxSize()) {
         val screenH = with(density) { constraints.maxHeight.toFloat() }
@@ -345,6 +532,15 @@ fun GameScreen(
                     // Optimized: Only update gameFrame when needed for debugging
                     if (isDead || hasWon) gameFrame++
 
+                    // Background auto-scroll - faster speed
+                    bgScrollOffset += 80f * dt // 80 pixels per second (faster)
+                    
+                    // Start background music when game starts
+                    if (!musicStarted && !isDead && !hasWon) {
+                        musicStarted = true
+                        startBackgroundMusic()
+                    }
+
                     // Player movement and actions
                     vx = when {
                         hasWon || isDead -> 0f
@@ -368,17 +564,42 @@ fun GameScreen(
 
                     var newPx = px + vx * dt
                     var collidedX = false
+                    var hitWallThisFrame = false
                     var fixX = px
                     if (!hasWon && abs(vx) > 0.01f) { // Only check collision if actually moving
                         val boundsX = Box(newPx, py, PLAYER_W, PLAYER_H)
                         for (p in platforms) if (boundsX.intersects(p)) {
                             collidedX = true
                             fixX = if (vx > 0f) p.x - PLAYER_W - EPS else p.x + p.w + EPS
+                            
+                            // Check if this is a wall (high and narrow)
+                            if (p.h > 100f && p.w <= 50f) {
+                                hitWallThisFrame = true
+                            }
                             break
                         }
                     }
                     px = if (collidedX) fixX else newPx
                     if (collidedX) vx = 0f
+                    
+                    // Handle continuous wall hit sound
+                    if (hitWallThisFrame) {
+                        if (!isHittingWall) {
+                            // First time hitting wall
+                            isHittingWall = true
+                            lastWallHitTime = elapsed
+                            playWallHitSound()
+                        } else {
+                            // Continue hitting wall - play sound every 0.3 seconds
+                            if (elapsed - lastWallHitTime >= 0.3f) {
+                                lastWallHitTime = elapsed
+                                playWallHitSound()
+                            }
+                        }
+                    } else {
+                        // Not hitting wall anymore
+                        isHittingWall = false
+                    }
 
                     var newPy = py + vy * dt
                     var collidedY = false
@@ -420,7 +641,29 @@ fun GameScreen(
 
                     // Update bullets (optimized)
                     if (bullets.isNotEmpty()) {
-                        bullets.forEach { it.update(dt) }
+                        bullets.forEach { bullet ->
+                            if (bullet.active) {
+                                bullet.update(dt)
+                                
+                                // Check bullet collision with walls/platforms
+                                val bulletBox = bullet.getBox()
+                                for (platform in platforms) {
+                                    if (bulletBox.intersects(platform)) {
+                                        // Check if it's a wall collision (not floor collision)
+                                        val isWallCollision = platform.h > 100f && platform.w <= 50f
+                                        if (isWallCollision) {
+                                            bullet.active = false
+                                            break
+                                        }
+                                    }
+                                }
+                                
+                                // Remove bullets that go off screen
+                                if (bullet.x < -100f || bullet.x > 3000f) {
+                                    bullet.active = false
+                                }
+                            }
+                        }
                         
                         // Bullet vs Monster collision and cleanup in single pass
                         if (!hasWon && !isDead) {
@@ -460,6 +703,13 @@ fun GameScreen(
 
                     if (!hasWon && !isDead && Box(px, py, PLAYER_W, PLAYER_H).intersects(goal)) {
                         hasWon = true
+                        stopBackgroundMusic() // Stop music when winning
+                    }
+                    
+                    // Stop music when dead
+                    if (isDead && musicStarted) {
+                        stopBackgroundMusic()
+                        musicStarted = false
                     }
                 }
             }
@@ -484,8 +734,8 @@ fun GameScreen(
                     drawRect(wallDark, topLeft = Offset(left + p.w - 6f, p.y), size = Size(6f, p.h))
                 } else {
                     // Vẽ platform thường
-                    drawRect(grass, topLeft = Offset(left, p.y), size = Size(p.w, p.h))
-                    drawRect(darkGrass, topLeft = Offset(left, p.y), size = Size(p.w, 6f))
+                drawRect(grass, topLeft = Offset(left, p.y), size = Size(p.w, p.h))
+                drawRect(darkGrass, topLeft = Offset(left, p.y), size = Size(p.w, 6f))
                 }
             }
 
@@ -553,8 +803,8 @@ fun GameScreen(
             // Draw player
             val playerLeft = px - camX
             if (!isDead) {
-                playerImg?.let { drawImageScaledCompat(it, playerLeft, py, PLAYER_W, PLAYER_H) }
-                    ?: run { drawRect(Color.Red, topLeft = Offset(playerLeft, py), size = Size(PLAYER_W, PLAYER_H)) }
+            playerImg?.let { drawImageScaledCompat(it, playerLeft, py, PLAYER_W, PLAYER_H) }
+                ?: run { drawRect(Color.Red, topLeft = Offset(playerLeft, py), size = Size(PLAYER_W, PLAYER_H)) }
             } else {
                 // Dead player (gray)
                 drawRect(Color.Gray, topLeft = Offset(playerLeft, py), size = Size(PLAYER_W, PLAYER_H))
@@ -564,12 +814,74 @@ fun GameScreen(
                 size = Size(size.width, max(0f, size.height - floorY - 80f)))
         }
 
+        // ====== SOUND CONTROL ICONS ======
+        // Sound Control Icons - Left Center (Góc giữa bên trái)
+        Box(
+            modifier = Modifier.fillMaxSize(),
+            contentAlignment = Alignment.CenterStart
+        ) {
+            Column(
+                modifier = Modifier.padding(start = 20.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                // Background Music Toggle
+                Button(
+                    onClick = { toggleBackgroundMusic() },
+                    modifier = Modifier
+                        .size(60.dp, 40.dp)
+                        .background(
+                            if (musicMuted) Color.Red.copy(alpha = 0.8f) else Color.Green.copy(alpha = 0.8f),
+                            CircleShape
+                        ),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = Color.Transparent
+                    )
+                ) {
+                    Text(
+                        text = if (musicMuted) "🔇" else "🎵",
+                        fontSize = 16.sp,
+                        color = Color.White
+                    )
+                }
+                
+                // All Sounds Toggle
+                Button(
+                    onClick = { toggleAllSounds() },
+                    modifier = Modifier
+                        .size(60.dp, 40.dp)
+                        .background(
+                            if (allSoundsMuted) Color.Red.copy(alpha = 0.8f) else Color.Blue.copy(alpha = 0.8f),
+                            CircleShape
+                        ),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = Color.Transparent
+                    )
+                ) {
+                    Text(
+                        text = if (allSoundsMuted) "🔇" else "🔊",
+                        fontSize = 16.sp,
+                        color = Color.White
+                    )
+                }
+            }
+        }
+
         // ====== CONTROLS (nút ← → JUMP SHOOT) ======
         ControlsOverlay(
             onLeftChanged = { leftPressed = it },
             onRightChanged = { rightPressed = it },
-            onJumpPressed = { if (!hasWon && !isDead) jumpRequest = true },
-            onShootPressed = { if (!hasWon && !isDead) shootRequest = true }
+            onJumpPressed = { 
+                if (!hasWon && !isDead) {
+                    jumpRequest = true
+                    playJumpSound() // Play sound when jumping
+                }
+            },
+            onShootPressed = { 
+                if (!hasWon && !isDead) {
+                    shootRequest = true
+                    playShootSound() // Play sound when shooting
+                }
+            }
         )
 
         // HUD + Buttons
@@ -628,7 +940,7 @@ fun GameScreen(
         if (DEBUG_OVERLAY) {
             // Optimized: Cache expensive operations and only update when game state changes
             val debugInfo = remember(monsters.size, bullets.size, level, isDead, hasWon) {
-                val okPlayer = playerImg != null; val okBg = bgImg != null
+            val okPlayer = playerImg != null; val okBg = bgImg != null
                 val aliveMonsters = monsters.count { it.alive }
                 val activeBullets = bullets.count { it.active }
                 "Level=$level | player=${if (okPlayer) "OK" else "missing"} | bg=${if (okBg) "OK" else "missing"}\n" +
@@ -642,7 +954,7 @@ fun GameScreen(
                 )
             }
         }
-    }
+        } // Đóng Box wrapper cho toàn màn hình
     }
 }
 
@@ -666,7 +978,7 @@ private fun ControlsOverlay(
                 ControlButton("→", onPress = { onRightChanged(true) }, onRelease = { onRightChanged(false) })
             }
             Row {
-                ControlButton("JUMP", onPress = { onJumpPressed() }, onRelease = { })
+            ControlButton("JUMP", onPress = { onJumpPressed() }, onRelease = { })
                 Spacer(Modifier.width(8.dp))
                 ControlButton("🔫", onPress = { onShootPressed() }, onRelease = { })
             }
