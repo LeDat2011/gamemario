@@ -38,6 +38,7 @@ import androidx.compose.ui.unit.sp
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.random.Random
 
 /* ================== CONFIG ================== */
 private const val PLAYER_W = 60f
@@ -57,6 +58,30 @@ private const val MONSTER_SPEED = 100f
 private const val BULLET_W = 12f
 private const val BULLET_H = 12f
 private const val BULLET_SPEED = 400f
+
+// Turret Enemy config
+private const val TURRET_W = 40f
+private const val TURRET_H = 40f
+private const val TURRET_BULLET_W = 32f  // Đạn to gấp đôi
+private const val TURRET_BULLET_H = 32f  // Đạn to gấp đôi
+private const val TURRET_BULLET_SPEED = 600f  // Bay nhanh gấp đôi
+private const val TURRET_SHOOT_INTERVAL = 3.0f // Bắn chậm hơn - giảm tần suất xuống một nửa
+private const val TURRET_BULLET_LIFETIME = 6f // Đạn tồn tại lâu hơn
+private const val TURRET_BULLET_GRAVITY = 300f // Trọng lực cho đạn parabol
+private const val TURRET_DETECTION_RANGE = 800f // Tầm phát hiện và bắn của turret
+
+// Buff/Debuff config
+private const val ITEM_SPAWN_INTERVAL = 3f  // Spawn item mỗi 3 giây
+private const val ITEM_SIZE = 30f
+private const val BUFF_DURATION = 10f       // Hiệu ứng kéo dài 10 giây
+private const val SIZE_MULTIPLIER = 1.5f    // Hệ số tăng/giảm kích thước
+private const val SPEED_MULTIPLIER = 1.3f   // Hệ số tăng/giảm tốc độ
+private const val JUMP_MULTIPLIER = 1.4f    // Hệ số tăng sức nhảy
+
+// Ammo system config
+private const val AMMO_EASY = 5     // 5 viên đạn cho độ khó EASY
+private const val AMMO_NORMAL = 10  // 10 viên đạn cho độ khó NORMAL  
+private const val AMMO_HARD = 15    // 15 viên đạn cho độ khó HARD
 /* ============================================ */
 
 private data class Box(var x: Float, var y: Float, var w: Float, var h: Float) {
@@ -144,6 +169,163 @@ private class Bullet(
     fun getBox() = Box(x, y, BULLET_W, BULLET_H)
 }
 
+// Turret Bullet class - đạn bay parabol với tracking
+private class TurretBullet(
+    var x: Float,
+    var y: Float,
+    val turretId: Int, // ID của turret tạo ra đạn này
+    var active: Boolean = true,
+    var lifetime: Float = TURRET_BULLET_LIFETIME
+) {
+    private var vx: Float = 0f
+    private var vy: Float = 0f
+    private var hasInitialVelocity = false
+    
+    fun initializeVelocity(targetX: Float, targetY: Float) {
+        if (hasInitialVelocity) return
+        
+        // Tính toán vận tốc ban đầu cho đường parabol
+        val dx = targetX - x
+        val dy = targetY - y
+        val distance = kotlin.math.sqrt(dx * dx + dy * dy)
+        
+        // Tính góc bắn để đạn bay parabol
+        val angle = kotlin.math.atan2(dy, dx) + kotlin.math.PI / 6 // Góc 30 độ lên trên
+        
+        // Vận tốc ban đầu
+        val speed = TURRET_BULLET_SPEED
+        vx = (kotlin.math.cos(angle) * speed).toFloat()
+        vy = (kotlin.math.sin(angle) * speed).toFloat()
+        hasInitialVelocity = true
+    }
+    
+    fun update(dt: Float, playerX: Float, playerY: Float) {
+        if (!active) return
+        
+        lifetime -= dt
+        if (lifetime <= 0f) {
+            active = false
+            return
+        }
+        
+        // Nếu chưa có vận tốc ban đầu, khởi tạo
+        if (!hasInitialVelocity) {
+            initializeVelocity(playerX, playerY)
+        }
+        
+        // Tracking nhẹ nhàng - điều chỉnh hướng bay theo nhân vật
+        val dx = playerX - x
+        val dy = playerY - y
+        val distance = kotlin.math.sqrt(dx * dx + dy * dy)
+        
+        if (distance > 0f) {
+            // Tính toán hướng mới
+            val targetVx = (dx / distance) * TURRET_BULLET_SPEED * 0.3f // 30% tracking
+            val targetVy = (dy / distance) * TURRET_BULLET_SPEED * 0.3f
+            
+            // Điều chỉnh vận tốc từ từ
+            vx += (targetVx - vx) * dt * 2f
+            vy += (targetVy - vy) * dt * 2f
+        }
+        
+        // Cập nhật vị trí
+        x += vx * dt
+        y += vy * dt
+        
+        // Áp dụng trọng lực nhẹ
+        vy += TURRET_BULLET_GRAVITY * dt * 0.5f
+    }
+    
+    fun getBox() = Box(x - TURRET_BULLET_W/2f, y - TURRET_BULLET_H/2f, TURRET_BULLET_W, TURRET_BULLET_H)
+}
+
+// Turret Enemy class - quái bắn đạn đứng yên, có thể bị tiêu diệt
+private class TurretEnemy(
+    var x: Float,
+    var y: Float,
+    val id: Int, // ID duy nhất cho mỗi turret
+    var alive: Boolean = true,
+    var lastShootTime: Float = 0f
+) {
+    fun update(dt: Float, playerX: Float, playerY: Float, turretBullets: MutableList<TurretBullet>) {
+        if (!alive) return
+        
+        lastShootTime += dt
+        
+        // Tính khoảng cách đến nhân vật
+        val turretCenterX = x + TURRET_W / 2f
+        val turretCenterY = y + TURRET_H / 2f
+        val playerCenterX = playerX + PLAYER_W / 2f
+        val playerCenterY = playerY + PLAYER_H / 2f
+        
+        val distance = kotlin.math.sqrt(
+            (playerCenterX - turretCenterX) * (playerCenterX - turretCenterX) + 
+            (playerCenterY - turretCenterY) * (playerCenterY - turretCenterY)
+        )
+        
+        // Chỉ bắn khi nhân vật ở trong tầm và đã đủ thời gian
+        if (distance <= TURRET_DETECTION_RANGE && lastShootTime >= TURRET_SHOOT_INTERVAL) {
+            lastShootTime = 0f
+            
+            // Tạo đạn bay parabol với tracking
+            turretBullets.add(TurretBullet(turretCenterX, turretCenterY, id))
+        }
+    }
+    
+    fun getBox() = Box(x, y, TURRET_W, TURRET_H)
+}
+
+// Buff/Debuff Item class
+private enum class ItemType {
+    SIZE_UP,      // Tăng kích thước nhân vật
+    SIZE_DOWN,    // Giảm kích thước nhân vật  
+    JUMP_BOOST,   // Tăng sức nhảy
+    SPEED_BOOST,  // Tăng tốc độ di chuyển
+    SPEED_DEBUFF, // Giảm tốc độ di chuyển
+    AMMO_BOOST    // Tăng 5 đạn
+}
+
+private data class GameItem(
+    var x: Float,
+    var y: Float,
+    val type: ItemType,
+    var active: Boolean = true,
+    var spawnTime: Float = 0f,
+    var animationTime: Float = 0f
+) {
+    fun update(dt: Float) {
+        if (!active) return
+        spawnTime += dt
+        animationTime += dt
+        
+        // Items cố định không tự biến mất, chỉ biến mất khi player ăn
+    }
+    
+    fun getBox() = Box(x - 15f, y - 15f, 30f, 30f)
+    
+    fun getColor(): Color {
+        return when (type) {
+            ItemType.SIZE_UP -> Color(0xFF4CAF50)      // Xanh lá - buff tăng kích thước
+            ItemType.SIZE_DOWN -> Color(0xFFF44336)    // Đỏ - debuff giảm kích thước
+            ItemType.JUMP_BOOST -> Color(0xFF2196F3)   // Xanh dương - buff tăng nhảy
+            ItemType.SPEED_BOOST -> Color(0xFF4CAF50)  // Xanh lá - buff tăng tốc độ
+            ItemType.SPEED_DEBUFF -> Color(0xFFFFEB3B) // Vàng - debuff giảm tốc độ
+            ItemType.AMMO_BOOST -> Color(0xFFFF9800)   // Cam - buff tăng đạn
+        }
+    }
+    
+    fun getIcon(): String {
+        return when (type) {
+            ItemType.SIZE_UP -> "📈"
+            ItemType.SIZE_DOWN -> "📉" 
+            ItemType.JUMP_BOOST -> "⬆️"
+            ItemType.SPEED_BOOST -> "⚡"
+            ItemType.SPEED_DEBUFF -> "🐌"
+            ItemType.AMMO_BOOST -> "🔫"
+        }
+    }
+}
+
 /* ===== Helpers ===== */
 private fun loadImageBitmapByName(context: android.content.Context, name: String): ImageBitmap? {
     val id = context.resources.getIdentifier(name, "drawable", context.packageName)
@@ -192,6 +374,9 @@ fun GameScreen(
     // Game objects
     var monsters by remember(level) { mutableStateOf(listOf<Monster>()) }
     var bullets by remember(level) { mutableStateOf(listOf<Bullet>()) }
+    var turretEnemies by remember(level) { mutableStateOf(listOf<TurretEnemy>()) }
+    var turretBullets by remember(level) { mutableStateOf(listOf<TurretBullet>()) }
+    var gameItems by remember(level) { mutableStateOf(listOf<GameItem>()) }
     var gameFrame by remember { mutableStateOf(0L) }
     var bgScrollOffset by remember { mutableFloatStateOf(0f) }
     var isHittingWall by remember { mutableStateOf(false) }
@@ -199,6 +384,58 @@ fun GameScreen(
     var musicStarted by remember { mutableStateOf(false) }
     var musicMuted by remember { mutableStateOf(false) }
     var allSoundsMuted by remember { mutableStateOf(false) }
+    
+    // Buff/Debuff states
+    var playerSizeMultiplier by remember { mutableFloatStateOf(1f) }
+    var playerSpeedMultiplier by remember { mutableFloatStateOf(1f) }
+    var playerJumpMultiplier by remember { mutableFloatStateOf(1f) }
+    var lastItemSpawnTime by remember { mutableFloatStateOf(0f) }
+    var activeBuffs by remember { mutableStateOf(mapOf<ItemType, Float>()) }
+    
+    // Ammo system
+    var currentAmmo by remember(level) { mutableStateOf(0) }
+    var maxAmmo by remember(level) { mutableStateOf(0) }
+
+    // Hàm tạo items cố định cho từng level
+    fun createFixedItems(floorY: Float) {
+        val items = when (level) {
+            Level.EASY -> listOf(
+                GameItem(200f, floorY - 80f, ItemType.SIZE_UP),
+                GameItem(400f, floorY - 120f, ItemType.JUMP_BOOST),
+                GameItem(900f, floorY - 100f, ItemType.SPEED_BOOST),
+                GameItem(1300f, floorY - 140f, ItemType.SIZE_DOWN),
+                GameItem(1700f, floorY - 90f, ItemType.SPEED_DEBUFF),
+                // Ammo boost trên thanh nhảy
+                GameItem(360f + 100f, floorY - 120f - 30f, ItemType.AMMO_BOOST), // Thanh nhảy đầu
+                GameItem(720f + 100f, floorY - 180f - 30f, ItemType.AMMO_BOOST)  // Thanh nhảy giữa
+            )
+            Level.NORMAL -> listOf(
+                GameItem(300f, floorY - 100f, ItemType.SIZE_UP),
+                GameItem(600f, floorY - 180f, ItemType.JUMP_BOOST),
+                GameItem(950f, floorY - 120f, ItemType.SPEED_BOOST),
+                GameItem(1400f, floorY - 160f, ItemType.SIZE_DOWN),
+                GameItem(1800f, floorY - 200f, ItemType.SPEED_DEBUFF),
+                GameItem(2200f, floorY - 110f, ItemType.JUMP_BOOST),
+                // Ammo boost trên thanh nhảy
+                GameItem(360f + 70f, floorY - 140f - 30f, ItemType.AMMO_BOOST), // Thanh nhảy đầu
+                GameItem(620f + 70f, floorY - 240f - 30f, ItemType.AMMO_BOOST)  // Thanh nhảy cao
+            )
+            Level.HARD -> listOf(
+                GameItem(500f, floorY - 120f, ItemType.SIZE_UP),
+                GameItem(800f, floorY - 200f, ItemType.JUMP_BOOST),
+                GameItem(1200f, floorY - 150f, ItemType.SPEED_BOOST),
+                GameItem(1600f, floorY - 220f, ItemType.SIZE_DOWN),
+                GameItem(2000f, floorY - 180f, ItemType.SPEED_DEBUFF),
+                GameItem(2500f, floorY - 130f, ItemType.JUMP_BOOST),
+                GameItem(3000f, floorY - 160f, ItemType.SIZE_UP),
+                GameItem(3400f, floorY - 140f, ItemType.SPEED_BOOST),
+                // Ammo boost trên thanh nhảy
+                GameItem(420f + 55f, floorY - 180f - 30f, ItemType.AMMO_BOOST), // Thanh nhảy đầu
+                GameItem(1000f + 45f, floorY - 320f - 30f, ItemType.AMMO_BOOST) // Thanh nhảy cao nhất
+            )
+        }
+        gameItems = items
+    }
 
     fun resetGame(floorY: Float) {
         px = 8f; py = floorY - PLAYER_H
@@ -211,6 +448,26 @@ fun GameScreen(
         musicStarted = false
         musicMuted = false; allSoundsMuted = false
         bullets = emptyList()
+        turretBullets = emptyList()
+        gameItems = emptyList()
+        
+        // Reset buff/debuff states
+        playerSizeMultiplier = 1f
+        playerSpeedMultiplier = 1f
+        playerJumpMultiplier = 1f
+        lastItemSpawnTime = 0f
+        activeBuffs = emptyMap()
+        
+        // Initialize ammo based on difficulty
+        maxAmmo = when (level) {
+            Level.EASY -> AMMO_EASY
+            Level.NORMAL -> AMMO_NORMAL
+            Level.HARD -> AMMO_HARD
+        }
+        currentAmmo = maxAmmo
+        
+        // Create fixed items for this level
+        createFixedItems(floorY)
         
         // Initialize monsters
         monsters = when (level) {
@@ -237,6 +494,23 @@ fun GameScreen(
                 Monster(1620f, floorY - 280f - MONSTER_H, MONSTER_SPEED, true, 1600f, 1600f + 100f - MONSTER_W) // Thanh khó (1600f, floorY - 280f, 100f, 22f)
             )
         }
+        
+        // Initialize turret enemies
+        turretEnemies = when (level) {
+            Level.EASY -> listOf(
+                TurretEnemy(800f, floorY - TURRET_H, id = 1) // Một turret ở giữa
+            )
+            Level.NORMAL -> listOf(
+                TurretEnemy(700f, floorY - TURRET_H, id = 1),
+                TurretEnemy(1500f, floorY - TURRET_H, id = 2)
+            )
+            Level.HARD -> listOf(
+                TurretEnemy(900f, floorY - TURRET_H, id = 1),
+                TurretEnemy(1700f, floorY - TURRET_H, id = 2),
+                TurretEnemy(2800f, floorY - TURRET_H, id = 3)
+            )
+        }
+        
     }
 
         // Sử dụng toàn bộ màn hình - không có padding cho system bars
@@ -535,29 +809,50 @@ fun GameScreen(
                     // Background auto-scroll - faster speed
                     bgScrollOffset += 80f * dt // 80 pixels per second (faster)
                     
+                    // Update game items (không spawn mới, chỉ update existing)
+                    gameItems.forEach { item ->
+                        item.update(dt)
+                    }
+                    gameItems = gameItems.filter { it.active }
+                    
+                    // Update active buffs (giảm thời gian)
+                    activeBuffs = activeBuffs.mapValues { (_, timeLeft) -> timeLeft - dt }
+                        .filter { (_, timeLeft) -> timeLeft > 0f }
+                    
+                    // Reset multipliers nếu buff hết hạn
+                    if (activeBuffs.isEmpty()) {
+                        playerSizeMultiplier = 1f
+                        playerSpeedMultiplier = 1f
+                        playerJumpMultiplier = 1f
+                    }
+                    
                     // Start background music when game starts
                     if (!musicStarted && !isDead && !hasWon) {
                         musicStarted = true
                         startBackgroundMusic()
                     }
 
-                    // Player movement and actions
+                    // Player movement and actions (với speed multiplier)
+                    val currentMoveSpeed = MOVE_SPEED * playerSpeedMultiplier
                     vx = when {
                         hasWon || isDead -> 0f
-                        leftPressed && !rightPressed -> { facingRight = false; -MOVE_SPEED }
-                        rightPressed && !leftPressed -> { facingRight = true; MOVE_SPEED }
+                        leftPressed && !rightPressed -> { facingRight = false; -currentMoveSpeed }
+                        rightPressed && !leftPressed -> { facingRight = true; currentMoveSpeed }
                         else -> 0f
                     }
                     
-                    if (!hasWon && !isDead && jumpRequest && onGround) { vy = JUMP_VELOCITY; onGround = false }
+                    if (!hasWon && !isDead && jumpRequest && onGround) { 
+                        vy = JUMP_VELOCITY * playerJumpMultiplier; onGround = false 
+                    }
                     jumpRequest = false
                     
                     // Shooting
-                    if (!hasWon && !isDead && shootRequest) {
+                    if (!hasWon && !isDead && shootRequest && currentAmmo > 0) {
                         val bulletVx = if (facingRight) BULLET_SPEED else -BULLET_SPEED
                         val bulletX = px + if (facingRight) PLAYER_W else 0f
                         val bulletY = py + PLAYER_H / 2f
                         bullets = bullets + Bullet(bulletX, bulletY, bulletVx)
+                        currentAmmo-- // Giảm số đạn
                     }
                     shootRequest = false
                     if (!hasWon) vy = min(vy + GRAVITY * dt, MAX_DY)
@@ -567,10 +862,10 @@ fun GameScreen(
                     var hitWallThisFrame = false
                     var fixX = px
                     if (!hasWon && abs(vx) > 0.01f) { // Only check collision if actually moving
-                        val boundsX = Box(newPx, py, PLAYER_W, PLAYER_H)
+                        val boundsX = Box(newPx, py, PLAYER_W * playerSizeMultiplier, PLAYER_H * playerSizeMultiplier)
                         for (p in platforms) if (boundsX.intersects(p)) {
                             collidedX = true
-                            fixX = if (vx > 0f) p.x - PLAYER_W - EPS else p.x + p.w + EPS
+                            fixX = if (vx > 0f) p.x - PLAYER_W * playerSizeMultiplier - EPS else p.x + p.w + EPS
                             
                             // Check if this is a wall (high and narrow)
                             if (p.h > 100f && p.w <= 50f) {
@@ -607,12 +902,12 @@ fun GameScreen(
                     var fixY = py
                     var bestPen = Float.MAX_VALUE
                     if (!hasWon && abs(vy) > 0.01f) { // Only check collision if actually moving vertically
-                        val boundsY = Box(px, newPy, PLAYER_W, PLAYER_H)
+                        val boundsY = Box(px, newPy, PLAYER_W * playerSizeMultiplier, PLAYER_H * playerSizeMultiplier)
                         for (p in platforms) if (boundsY.intersects(p)) {
                             collidedY = true
                             if (vy > 0f) {
-                                val pen = abs((newPy + PLAYER_H) - p.y)
-                                if (pen < bestPen) { bestPen = pen; fixY = p.y - PLAYER_H - EPS; groundedNow = true }
+                                val pen = abs((newPy + PLAYER_H * playerSizeMultiplier) - p.y)
+                                if (pen < bestPen) { bestPen = pen; fixY = p.y - PLAYER_H * playerSizeMultiplier - EPS; groundedNow = true }
                             } else if (vy < 0f) {
                                 val pen = abs(newPy - (p.y + p.h))
                                 if (pen < bestPen) { bestPen = pen; fixY = p.y + p.h + EPS }
@@ -638,6 +933,24 @@ fun GameScreen(
                             monster.update(dt, platforms, floorY)
                         }
                     }
+                    
+                    // Update turret enemies - bắn đạn tracking player
+                    val mutableTurretBullets = turretBullets.toMutableList()
+                    turretEnemies.forEach { turret ->
+                        if (!hasWon && turret.alive) {
+                            turret.update(dt, px, py, mutableTurretBullets)
+                        }
+                    }
+                    turretBullets = mutableTurretBullets
+                    
+                    
+                    // Update turret bullets với tracking nhân vật
+                    turretBullets.forEach { bullet ->
+                        if (bullet.active) {
+                            bullet.update(dt, px + PLAYER_W/2f, py + PLAYER_H/2f)
+                        }
+                    }
+                    turretBullets = turretBullets.filter { it.active }
 
                     // Update bullets (optimized)
                     if (bullets.isNotEmpty()) {
@@ -679,6 +992,39 @@ fun GameScreen(
                             }
                         }
                         
+                        // Bullet vs Turret Enemy collision
+                        if (!hasWon && !isDead) {
+                            val aliveTurretsList = turretEnemies.filter { it.alive }
+                            for (bullet in bullets.filter { it.active }) {
+                                for (turret in aliveTurretsList) {
+                                    if (bullet.getBox().intersects(turret.getBox())) {
+                                        bullet.active = false
+                                        turret.alive = false
+                                        // Xóa tất cả đạn của turret này
+                                        turretBullets = turretBullets.filter { it.turretId != turret.id }
+                                        break
+                                    }
+                                }
+                            }
+                        }
+                        
+                        // Bullet vs Turret Bullet collision (đạn nhân vật bắn phá đạn quái)
+                        if (!hasWon && !isDead) {
+                            val activePlayerBullets = bullets.filter { it.active }
+                            val activeTurretBullets = turretBullets.filter { it.active }
+                            
+                            for (playerBullet in activePlayerBullets) {
+                                for (turretBullet in activeTurretBullets) {
+                                    if (playerBullet.getBox().intersects(turretBullet.getBox())) {
+                                        // Cả hai đạn đều bị tiêu diệt
+                                        playerBullet.active = false
+                                        turretBullet.active = false
+                                        break
+                                    }
+                                }
+                            }
+                        }
+                        
                         // Filter bullets (screen bounds + active check)
                         bullets = bullets.filter { bullet ->
                             bullet.active && bullet.x > camX - 100f && bullet.x < camX + 1000f
@@ -687,7 +1033,7 @@ fun GameScreen(
 
                     // Player vs Monster collision (death)
                     if (!hasWon && !isDead) {
-                        val playerBox = Box(px, py, PLAYER_W, PLAYER_H)
+                        val playerBox = Box(px, py, PLAYER_W * playerSizeMultiplier, PLAYER_H * playerSizeMultiplier)
                         for (monster in monsters) {
                             if (monster.alive && playerBox.intersects(monster.getBox())) {
                                 isDead = true
@@ -695,13 +1041,71 @@ fun GameScreen(
                             }
                         }
                     }
+                    
+                    // Player vs Turret Bullet collision (death)
+                    if (!hasWon && !isDead) {
+                        val playerBox = Box(px, py, PLAYER_W * playerSizeMultiplier, PLAYER_H * playerSizeMultiplier)
+                        for (bullet in turretBullets) {
+                            if (bullet.active && playerBox.intersects(bullet.getBox())) {
+                                isDead = true
+                                bullet.active = false // Xóa đạn sau khi hit
+                                break
+                            }
+                        }
+                    }
+                    
+                    // Player vs Items collision (buff/debuff)
+                    if (!hasWon && !isDead) {
+                        val playerBox = Box(px, py, PLAYER_W * playerSizeMultiplier, PLAYER_H * playerSizeMultiplier)
+                        for (item in gameItems) {
+                            if (item.active && playerBox.intersects(item.getBox())) {
+                                item.active = false // Thu thập item
+                                
+                                // Áp dụng hiệu ứng
+                                when (item.type) {
+                                    ItemType.SIZE_UP -> {
+                                        // Điều chỉnh vị trí Y khi to ra để không che nền
+                                        val oldBottom = py + PLAYER_H * playerSizeMultiplier
+                                        playerSizeMultiplier = SIZE_MULTIPLIER
+                                        val newBottom = py + PLAYER_H * playerSizeMultiplier
+                                        py -= (newBottom - oldBottom) // Điều chỉnh để giữ vị trí chân
+                                        activeBuffs = activeBuffs + (item.type to BUFF_DURATION)
+                                    }
+                                    ItemType.SIZE_DOWN -> {
+                                        // Điều chỉnh vị trí Y khi nhỏ lại để chạm nền đúng cách
+                                        val oldBottom = py + PLAYER_H * playerSizeMultiplier
+                                        playerSizeMultiplier = 1f / SIZE_MULTIPLIER
+                                        val newBottom = py + PLAYER_H * playerSizeMultiplier
+                                        py += (oldBottom - newBottom) // Điều chỉnh để giữ vị trí chân
+                                        activeBuffs = activeBuffs + (item.type to BUFF_DURATION)
+                                    }
+                                    ItemType.JUMP_BOOST -> {
+                                        playerJumpMultiplier = JUMP_MULTIPLIER
+                                        activeBuffs = activeBuffs + (item.type to BUFF_DURATION)
+                                    }
+                                    ItemType.SPEED_BOOST -> {
+                                        playerSpeedMultiplier = SPEED_MULTIPLIER
+                                        activeBuffs = activeBuffs + (item.type to BUFF_DURATION)
+                                    }
+                                    ItemType.SPEED_DEBUFF -> {
+                                        playerSpeedMultiplier = 1f / SPEED_MULTIPLIER
+                                        activeBuffs = activeBuffs + (item.type to BUFF_DURATION)
+                                    }
+                                    ItemType.AMMO_BOOST -> {
+                                        // Tăng 5 đạn
+                                        currentAmmo = minOf(currentAmmo + 5, maxAmmo + 10) // Tối đa maxAmmo + 10
+                                    }
+                                }
+                            }
+                        }
+                    }
 
                     // Check if player fell into pit (below floor level)
-                    if (!hasWon && !isDead && py + PLAYER_H > floorY + 100f) {
+                    if (!hasWon && !isDead && py + PLAYER_H * playerSizeMultiplier > floorY + 100f) {
                         isDead = true
                     }
 
-                    if (!hasWon && !isDead && Box(px, py, PLAYER_W, PLAYER_H).intersects(goal)) {
+                    if (!hasWon && !isDead && Box(px, py, PLAYER_W * playerSizeMultiplier, PLAYER_H * playerSizeMultiplier).intersects(goal)) {
                         hasWon = true
                         stopBackgroundMusic() // Stop music when winning
                     }
@@ -787,6 +1191,34 @@ fun GameScreen(
                 drawRect(Color.White, topLeft = Offset(monsterLeft + 10f, monster.y + 10f), size = Size(8f, 8f))
                 drawRect(Color.White, topLeft = Offset(monsterLeft + 32f, monster.y + 10f), size = Size(8f, 8f))
             }
+            
+            // Draw turret enemies
+            val visibleTurrets = turretEnemies.filter { turret ->
+                turret.alive && (turret.x - camX + TURRET_W >= 0f) && (turret.x - camX <= size.width)
+            }
+            visibleTurrets.forEach { turret ->
+                val turretLeft = turret.x - camX
+                // Vẽ turret với màu xám đậm
+                drawRect(
+                    Color(0xFF2C2C2C), // Xám đậm
+                    topLeft = Offset(turretLeft, turret.y),
+                    size = Size(TURRET_W, TURRET_H)
+                )
+                // Vẽ viền
+                drawRect(
+                    Color(0xFF1A1A1A),
+                    topLeft = Offset(turretLeft, turret.y),
+                    size = Size(TURRET_W, 4f)
+                )
+                drawRect(
+                    Color(0xFF1A1A1A),
+                    topLeft = Offset(turretLeft, turret.y),
+                    size = Size(4f, TURRET_H)
+                )
+                // Vẽ "mắt" đỏ
+                drawRect(Color(0xFFCC0000), topLeft = Offset(turretLeft + 8f, turret.y + 8f), size = Size(6f, 6f))
+                drawRect(Color(0xFFCC0000), topLeft = Offset(turretLeft + 26f, turret.y + 8f), size = Size(6f, 6f))
+            }
 
             // Draw bullets (optimized with pre-filtering)
             val visibleBullets = bullets.filter { bullet ->
@@ -799,15 +1231,105 @@ fun GameScreen(
                 drawRect(Color(0xFFFFA500), topLeft = Offset(bulletLeft + 1f, bullet.y + 1f), size = Size(BULLET_W - 2f, BULLET_H - 2f)) // Cam trong
                 drawRect(Color.White, topLeft = Offset(bulletLeft + 2f, bullet.y + 2f), size = Size(BULLET_W - 4f, BULLET_H - 4f)) // Trắng giữa
             }
+            
+            // Draw turret bullets (đạn đỏ bay parabol - to hơn)
+            val visibleTurretBullets = turretBullets.filter { bullet ->
+                bullet.active && (bullet.x - camX + TURRET_BULLET_W >= 0f) && (bullet.x - camX <= size.width)
+            }
+            visibleTurretBullets.forEach { bullet ->
+                val bulletLeft = bullet.x - camX - TURRET_BULLET_W/2f
+                val bulletTop = bullet.y - TURRET_BULLET_H/2f
+                
+                // Vẽ đạn turret màu đỏ với hiệu ứng sáng (to hơn)
+                drawRect(
+                    Color(0xFFFF0000), // Đỏ sáng
+                    topLeft = Offset(bulletLeft, bulletTop),
+                    size = Size(TURRET_BULLET_W, TURRET_BULLET_H)
+                )
+                // Vẽ viền trắng để nổi bật (dày hơn cho đạn to)
+                drawRect(
+                    Color.White.copy(alpha = 0.9f),
+                    topLeft = Offset(bulletLeft - 2f, bulletTop - 2f),
+                    size = Size(TURRET_BULLET_W + 4f, TURRET_BULLET_H + 4f)
+                )
+                // Vẽ core đỏ đậm
+                drawRect(
+                    Color(0xFFCC0000),
+                    topLeft = Offset(bulletLeft + 2f, bulletTop + 2f),
+                    size = Size(TURRET_BULLET_W - 4f, TURRET_BULLET_H - 4f)
+                )
+                // Vẽ điểm sáng ở giữa
+                drawRect(
+                    Color.White,
+                    topLeft = Offset(bulletLeft + TURRET_BULLET_W/2f - 2f, bulletTop + TURRET_BULLET_H/2f - 2f),
+                    size = Size(4f, 4f)
+                )
+            }
 
-            // Draw player
+            // Draw game items (buff/debuff)
+            val visibleItems = gameItems.filter { item ->
+                item.active && (item.x - camX + ITEM_SIZE >= 0f) && (item.x - camX <= size.width)
+            }
+            visibleItems.forEach { item ->
+                val itemLeft = item.x - camX
+                val itemTop = item.y
+                
+                // Animation: nhấp nháy và di chuyển lên xuống nhẹ
+                val pulseAlpha = (kotlin.math.sin(item.animationTime * 8f) * 0.3f + 0.7f).coerceIn(0.3f, 1f)
+                val bounceY = kotlin.math.sin(item.animationTime * 4f) * 3f
+                
+                // Vẽ item với hiệu ứng
+                val itemColor = item.getColor().copy(alpha = pulseAlpha)
+                val finalY = itemTop + bounceY
+                
+                // Vẽ viền sáng
+                drawRect(
+                    Color.White.copy(alpha = pulseAlpha * 0.8f),
+                    topLeft = Offset(itemLeft - 18f, finalY - 18f),
+                    size = Size(ITEM_SIZE + 6f, ITEM_SIZE + 6f)
+                )
+                
+                // Vẽ item chính
+                drawRect(
+                    itemColor,
+                    topLeft = Offset(itemLeft - 15f, finalY - 15f),
+                    size = Size(ITEM_SIZE, ITEM_SIZE)
+                )
+                
+                // Vẽ icon (text) - đơn giản là màu trắng
+                drawRect(
+                    Color.White.copy(alpha = pulseAlpha),
+                    topLeft = Offset(itemLeft - 8f, finalY - 8f),
+                    size = Size(16f, 16f)
+                )
+            }
+
+            // Draw player (với size multiplier)
             val playerLeft = px - camX
+            val playerWidth = PLAYER_W * playerSizeMultiplier
+            val playerHeight = PLAYER_H * playerSizeMultiplier
+            
             if (!isDead) {
-            playerImg?.let { drawImageScaledCompat(it, playerLeft, py, PLAYER_W, PLAYER_H) }
-                ?: run { drawRect(Color.Red, topLeft = Offset(playerLeft, py), size = Size(PLAYER_W, PLAYER_H)) }
+                // Hiệu ứng màu sắc khi có buff/debuff
+                val playerColor = when {
+                    activeBuffs.containsKey(ItemType.SIZE_UP) -> Color(0xFF4CAF50).copy(alpha = 0.8f) // Xanh lá khi to ra
+                    activeBuffs.containsKey(ItemType.SIZE_DOWN) -> Color(0xFFF44336).copy(alpha = 0.8f) // Đỏ khi nhỏ lại
+                    activeBuffs.containsKey(ItemType.JUMP_BOOST) -> Color(0xFF2196F3).copy(alpha = 0.8f) // Xanh dương khi nhảy cao
+                    activeBuffs.containsKey(ItemType.SPEED_BOOST) -> Color(0xFF4CAF50).copy(alpha = 0.8f) // Xanh lá khi nhanh
+                    activeBuffs.containsKey(ItemType.SPEED_DEBUFF) -> Color(0xFFFFEB3B).copy(alpha = 0.8f) // Vàng khi chậm
+                    else -> Color.Transparent
+                }
+                
+                // Vẽ hiệu ứng màu nếu có buff
+                if (playerColor != Color.Transparent) {
+                    drawRect(playerColor, topLeft = Offset(playerLeft, py), size = Size(playerWidth, playerHeight))
+                }
+                
+                playerImg?.let { drawImageScaledCompat(it, playerLeft, py, playerWidth, playerHeight) }
+                    ?: run { drawRect(Color.Red, topLeft = Offset(playerLeft, py), size = Size(playerWidth, playerHeight)) }
             } else {
                 // Dead player (gray)
-                drawRect(Color.Gray, topLeft = Offset(playerLeft, py), size = Size(PLAYER_W, PLAYER_H))
+                drawRect(Color.Gray, topLeft = Offset(playerLeft, py), size = Size(playerWidth, playerHeight))
             }
 
             drawRect(color = darkGrass, topLeft = Offset(0f, floorY + 80f),
@@ -891,9 +1413,34 @@ fun GameScreen(
                 color = Color.White, fontWeight = FontWeight.Bold,
                 modifier = Modifier.align(Alignment.TopCenter).padding(top = 8.dp)
             )
+            
+            // Ammo display - góc phải trên
+            Card(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(8.dp),
+                colors = CardDefaults.cardColors(
+                    containerColor = Color.Black.copy(alpha = 0.7f)
+                )
+            ) {
+                Row(
+                    modifier = Modifier.padding(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text("🔫", fontSize = 16.sp)
+                    Text(
+                        text = "$currentAmmo/$maxAmmo",
+                        color = if (currentAmmo <= 2) Color.Red else Color.White,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 14.sp
+                    )
+                }
+            }
+            
             Button(
                 onClick = { resetGame(floorY) },
-                modifier = Modifier.align(Alignment.TopEnd).padding(8.dp),
+                modifier = Modifier.align(Alignment.TopEnd).padding(8.dp, 60.dp),
                 shape = RoundedCornerShape(12.dp)
             ) { Text("Restart") }
             OutlinedButton(
@@ -902,6 +1449,61 @@ fun GameScreen(
                 shape = RoundedCornerShape(12.dp),
                 colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White)
             ) { Text("Menu") }
+            
+            // Hiển thị active buffs/debuffs
+            if (activeBuffs.isNotEmpty()) {
+                Column(
+                    modifier = Modifier
+                        .align(Alignment.CenterStart)
+                        .padding(start = 16.dp, top = 100.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    activeBuffs.forEach { (type, timeLeft) ->
+                        Card(
+                            modifier = Modifier.padding(4.dp),
+                            colors = CardDefaults.cardColors(
+                                containerColor = Color.Black.copy(alpha = 0.7f)
+                            )
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text(
+                                    text = when (type) {
+                                        ItemType.SIZE_UP -> "📈"
+                                        ItemType.SIZE_DOWN -> "📉"
+                                        ItemType.JUMP_BOOST -> "⬆️"
+                                        ItemType.SPEED_BOOST -> "⚡"
+                                        ItemType.SPEED_DEBUFF -> "🐌"
+                                        ItemType.AMMO_BOOST -> "🔫"
+                                    },
+                                    fontSize = 16.sp
+                                )
+                                Text(
+                                    text = when (type) {
+                                        ItemType.SIZE_UP -> "To ra"
+                                        ItemType.SIZE_DOWN -> "Nhỏ lại"
+                                        ItemType.JUMP_BOOST -> "Nhảy cao"
+                                        ItemType.SPEED_BOOST -> "Nhanh hơn"
+                                        ItemType.SPEED_DEBUFF -> "Chậm lại"
+                                        ItemType.AMMO_BOOST -> "Tăng đạn"
+                                    },
+                                    color = Color.White,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = "${timeLeft.toInt()}s",
+                                    color = Color.Yellow,
+                                    fontSize = 10.sp
+                                )
+                            }
+                        }
+                    }
+                }
+            }
         }
 
         if (hasWon) {
@@ -928,9 +1530,21 @@ fun GameScreen(
                         Text("Bạn đã bị quái vật tiêu diệt!")
                         Text("Thời gian sống: ${formatTime(elapsed)}")
                         Spacer(Modifier.height(12.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Button(onClick = { resetGame(floorY) }) { Text("Chơi lại") }
                             OutlinedButton(onClick = onExitToMenu) { Text("Về Menu") }
+                        }
+                        Spacer(Modifier.height(8.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(
+                                onClick = { 
+                                    // Thoát game hoàn toàn
+                                    android.os.Process.killProcess(android.os.Process.myPid())
+                                },
+                                colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.Red)
+                            ) { 
+                                Text("Thoát Game") 
+                            }
                         }
                     }
                 }
