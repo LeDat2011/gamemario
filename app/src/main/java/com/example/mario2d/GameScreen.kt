@@ -82,6 +82,9 @@ private const val JUMP_MULTIPLIER = 1.4f    // Hệ số tăng sức nhảy
 private const val AMMO_EASY = 5     // 5 viên đạn cho độ khó EASY
 private const val AMMO_NORMAL = 10  // 10 viên đạn cho độ khó NORMAL  
 private const val AMMO_HARD = 15    // 15 viên đạn cho độ khó HARD
+
+// Lives system config
+private const val MAX_LIVES = 3     // 3 trái tim cho mỗi màn
 /* ============================================ */
 
 private data class Box(var x: Float, var y: Float, var w: Float, var h: Float) {
@@ -282,7 +285,8 @@ private enum class ItemType {
     JUMP_BOOST,   // Tăng sức nhảy
     SPEED_BOOST,  // Tăng tốc độ di chuyển
     SPEED_DEBUFF, // Giảm tốc độ di chuyển
-    AMMO_BOOST    // Tăng 5 đạn
+    AMMO_BOOST,   // Tăng 5 đạn
+    HEART         // Hồi phục 1 trái tim
 }
 
 private data class GameItem(
@@ -311,6 +315,7 @@ private data class GameItem(
             ItemType.SPEED_BOOST -> Color(0xFF4CAF50)  // Xanh lá - buff tăng tốc độ
             ItemType.SPEED_DEBUFF -> Color(0xFFFFEB3B) // Vàng - debuff giảm tốc độ
             ItemType.AMMO_BOOST -> Color(0xFFFF9800)   // Cam - buff tăng đạn
+            ItemType.HEART -> Color(0xFFE91E63)        // Hồng - hồi phục trái tim
         }
     }
     
@@ -322,6 +327,7 @@ private data class GameItem(
             ItemType.SPEED_BOOST -> "⚡"
             ItemType.SPEED_DEBUFF -> "🐌"
             ItemType.AMMO_BOOST -> "🔫"
+            ItemType.HEART -> "❤️"
         }
     }
 }
@@ -384,6 +390,7 @@ fun GameScreen(
     var musicStarted by remember { mutableStateOf(false) }
     var musicMuted by remember { mutableStateOf(false) }
     var allSoundsMuted by remember { mutableStateOf(false) }
+    var gameOverSoundPlayed by remember { mutableStateOf(false) }
     
     // Buff/Debuff states
     var playerSizeMultiplier by remember { mutableFloatStateOf(1f) }
@@ -395,6 +402,11 @@ fun GameScreen(
     // Ammo system
     var currentAmmo by remember(level) { mutableStateOf(0) }
     var maxAmmo by remember(level) { mutableStateOf(0) }
+    
+    // Lives system
+    var currentLives by remember(level) { mutableStateOf(MAX_LIVES) }
+    var isInvulnerable by remember { mutableStateOf(false) }
+    var invulnerabilityTime by remember { mutableFloatStateOf(0f) }
 
     // Hàm tạo items cố định cho từng level
     fun createFixedItems(floorY: Float) {
@@ -407,7 +419,10 @@ fun GameScreen(
                 GameItem(1700f, floorY - 90f, ItemType.SPEED_DEBUFF),
                 // Ammo boost trên thanh nhảy
                 GameItem(360f + 100f, floorY - 120f - 30f, ItemType.AMMO_BOOST), // Thanh nhảy đầu
-                GameItem(720f + 100f, floorY - 180f - 30f, ItemType.AMMO_BOOST)  // Thanh nhảy giữa
+                GameItem(720f + 100f, floorY - 180f - 30f, ItemType.AMMO_BOOST), // Thanh nhảy giữa
+                // Heart items trên thanh nhảy
+                GameItem(360f + 50f, floorY - 120f - 30f, ItemType.HEART), // Trái tim trên thanh nhảy đầu
+                GameItem(720f + 50f, floorY - 180f - 30f, ItemType.HEART)  // Trái tim trên thanh nhảy giữa
             )
             Level.NORMAL -> listOf(
                 GameItem(300f, floorY - 100f, ItemType.SIZE_UP),
@@ -418,7 +433,10 @@ fun GameScreen(
                 GameItem(2200f, floorY - 110f, ItemType.JUMP_BOOST),
                 // Ammo boost trên thanh nhảy
                 GameItem(360f + 70f, floorY - 140f - 30f, ItemType.AMMO_BOOST), // Thanh nhảy đầu
-                GameItem(620f + 70f, floorY - 240f - 30f, ItemType.AMMO_BOOST)  // Thanh nhảy cao
+                GameItem(620f + 70f, floorY - 240f - 30f, ItemType.AMMO_BOOST), // Thanh nhảy cao
+                // Heart items trên thanh nhảy
+                GameItem(360f + 35f, floorY - 140f - 30f, ItemType.HEART), // Trái tim trên thanh nhảy đầu
+                GameItem(620f + 35f, floorY - 240f - 30f, ItemType.HEART)  // Trái tim trên thanh nhảy cao
             )
             Level.HARD -> listOf(
                 GameItem(500f, floorY - 120f, ItemType.SIZE_UP),
@@ -431,7 +449,10 @@ fun GameScreen(
                 GameItem(3400f, floorY - 140f, ItemType.SPEED_BOOST),
                 // Ammo boost trên thanh nhảy
                 GameItem(420f + 55f, floorY - 180f - 30f, ItemType.AMMO_BOOST), // Thanh nhảy đầu
-                GameItem(1000f + 45f, floorY - 320f - 30f, ItemType.AMMO_BOOST) // Thanh nhảy cao nhất
+                GameItem(1000f + 45f, floorY - 320f - 30f, ItemType.AMMO_BOOST), // Thanh nhảy cao nhất
+                // Heart items trên thanh nhảy
+                GameItem(420f + 27f, floorY - 180f - 30f, ItemType.HEART), // Trái tim trên thanh nhảy đầu
+                GameItem(1000f + 22f, floorY - 320f - 30f, ItemType.HEART)  // Trái tim trên thanh nhảy cao nhất
             )
         }
         gameItems = items
@@ -447,6 +468,7 @@ fun GameScreen(
         isHittingWall = false; lastWallHitTime = 0f
         musicStarted = false
         musicMuted = false; allSoundsMuted = false
+        gameOverSoundPlayed = false
         bullets = emptyList()
         turretBullets = emptyList()
         gameItems = emptyList()
@@ -465,6 +487,11 @@ fun GameScreen(
             Level.HARD -> AMMO_HARD
         }
         currentAmmo = maxAmmo
+        
+        // Initialize lives
+        currentLives = MAX_LIVES
+        isInvulnerable = false
+        invulnerabilityTime = 0f
         
         // Create fixed items for this level
         createFixedItems(floorY)
@@ -573,6 +600,20 @@ fun GameScreen(
             }
         }
         
+        val gameOverSound = remember {
+            MediaPlayer().apply {
+                try {
+                    val afd = context.assets.openFd("game_over_soundtrack.mp3")
+                    setDataSource(afd.fileDescriptor, afd.startOffset, afd.length)
+                    afd.close()
+                    prepare()
+                    setVolume(0.5f, 0.5f) // Âm lượng vừa phải
+                } catch (e: Exception) {
+                    e.printStackTrace()
+                }
+            }
+        }
+        
         // Cleanup MediaPlayer when composable is disposed
         DisposableEffect(Unit) {
             onDispose {
@@ -581,6 +622,7 @@ fun GameScreen(
                     jumpSound.release()
                     wallHitSound.release()
                     backgroundMusic.release()
+                    gameOverSound.release()
                 } catch (e: Exception) {
                     e.printStackTrace()
                 }
@@ -669,6 +711,20 @@ fun GameScreen(
                 stopBackgroundMusic()
             } else if (!musicMuted && musicStarted) {
                 startBackgroundMusic()
+            }
+        }
+        
+        // Function to play game over sound
+        fun playGameOverSound() {
+            if (allSoundsMuted) return
+            try {
+                if (gameOverSound.isPlaying) {
+                    gameOverSound.seekTo(0) // Reset to beginning if already playing
+                } else {
+                    gameOverSound.start()
+                }
+            } catch (e: Exception) {
+                e.printStackTrace()
             }
         }
         
@@ -824,6 +880,14 @@ fun GameScreen(
                         playerSizeMultiplier = 1f
                         playerSpeedMultiplier = 1f
                         playerJumpMultiplier = 1f
+                    }
+                    
+                    // Update invulnerability
+                    if (isInvulnerable) {
+                        invulnerabilityTime -= dt
+                        if (invulnerabilityTime <= 0f) {
+                            isInvulnerable = false
+                        }
                     }
                     
                     // Start background music when game starts
@@ -1031,24 +1095,38 @@ fun GameScreen(
                         }
                     }
 
-                    // Player vs Monster collision (death)
-                    if (!hasWon && !isDead) {
+                    // Player vs Monster collision (lose life)
+                    if (!hasWon && !isDead && !isInvulnerable) {
                         val playerBox = Box(px, py, PLAYER_W * playerSizeMultiplier, PLAYER_H * playerSizeMultiplier)
                         for (monster in monsters) {
                             if (monster.alive && playerBox.intersects(monster.getBox())) {
-                                isDead = true
+                                currentLives--
+                                if (currentLives <= 0) {
+                                    isDead = true
+                                } else {
+                                    // Bật invulnerability trong 2 giây
+                                    isInvulnerable = true
+                                    invulnerabilityTime = 2f
+                                }
                                 break
                             }
                         }
                     }
                     
-                    // Player vs Turret Bullet collision (death)
-                    if (!hasWon && !isDead) {
+                    // Player vs Turret Bullet collision (lose life)
+                    if (!hasWon && !isDead && !isInvulnerable) {
                         val playerBox = Box(px, py, PLAYER_W * playerSizeMultiplier, PLAYER_H * playerSizeMultiplier)
                         for (bullet in turretBullets) {
                             if (bullet.active && playerBox.intersects(bullet.getBox())) {
-                                isDead = true
+                                currentLives--
                                 bullet.active = false // Xóa đạn sau khi hit
+                                if (currentLives <= 0) {
+                                    isDead = true
+                                } else {
+                                    // Bật invulnerability trong 2 giây
+                                    isInvulnerable = true
+                                    invulnerabilityTime = 2f
+                                }
                                 break
                             }
                         }
@@ -1095,6 +1173,10 @@ fun GameScreen(
                                         // Tăng 5 đạn
                                         currentAmmo = minOf(currentAmmo + 5, maxAmmo + 10) // Tối đa maxAmmo + 10
                                     }
+                                    ItemType.HEART -> {
+                                        // Hồi phục 1 trái tim (tối đa MAX_LIVES)
+                                        currentLives = minOf(currentLives + 1, MAX_LIVES)
+                                    }
                                 }
                             }
                         }
@@ -1110,10 +1192,12 @@ fun GameScreen(
                         stopBackgroundMusic() // Stop music when winning
                     }
                     
-                    // Stop music when dead
-                    if (isDead && musicStarted) {
+                    // Stop music and play game over sound when dead
+                    if (isDead && musicStarted && !gameOverSoundPlayed) {
                         stopBackgroundMusic()
                         musicStarted = false
+                        playGameOverSound() // Phát âm thanh game over
+                        gameOverSoundPlayed = true
                     }
                 }
             }
@@ -1310,23 +1394,28 @@ fun GameScreen(
             val playerHeight = PLAYER_H * playerSizeMultiplier
             
             if (!isDead) {
-                // Hiệu ứng màu sắc khi có buff/debuff
-                val playerColor = when {
-                    activeBuffs.containsKey(ItemType.SIZE_UP) -> Color(0xFF4CAF50).copy(alpha = 0.8f) // Xanh lá khi to ra
-                    activeBuffs.containsKey(ItemType.SIZE_DOWN) -> Color(0xFFF44336).copy(alpha = 0.8f) // Đỏ khi nhỏ lại
-                    activeBuffs.containsKey(ItemType.JUMP_BOOST) -> Color(0xFF2196F3).copy(alpha = 0.8f) // Xanh dương khi nhảy cao
-                    activeBuffs.containsKey(ItemType.SPEED_BOOST) -> Color(0xFF4CAF50).copy(alpha = 0.8f) // Xanh lá khi nhanh
-                    activeBuffs.containsKey(ItemType.SPEED_DEBUFF) -> Color(0xFFFFEB3B).copy(alpha = 0.8f) // Vàng khi chậm
-                    else -> Color.Transparent
-                }
+                // Hiệu ứng nhấp nháy khi bất tử
+                val shouldShow = !isInvulnerable || (invulnerabilityTime * 10f).toInt() % 2 == 0
                 
-                // Vẽ hiệu ứng màu nếu có buff
-                if (playerColor != Color.Transparent) {
-                    drawRect(playerColor, topLeft = Offset(playerLeft, py), size = Size(playerWidth, playerHeight))
+                if (shouldShow) {
+                    // Hiệu ứng màu sắc khi có buff/debuff
+                    val playerColor = when {
+                        activeBuffs.containsKey(ItemType.SIZE_UP) -> Color(0xFF4CAF50).copy(alpha = 0.8f) // Xanh lá khi to ra
+                        activeBuffs.containsKey(ItemType.SIZE_DOWN) -> Color(0xFFF44336).copy(alpha = 0.8f) // Đỏ khi nhỏ lại
+                        activeBuffs.containsKey(ItemType.JUMP_BOOST) -> Color(0xFF2196F3).copy(alpha = 0.8f) // Xanh dương khi nhảy cao
+                        activeBuffs.containsKey(ItemType.SPEED_BOOST) -> Color(0xFF4CAF50).copy(alpha = 0.8f) // Xanh lá khi nhanh
+                        activeBuffs.containsKey(ItemType.SPEED_DEBUFF) -> Color(0xFFFFEB3B).copy(alpha = 0.8f) // Vàng khi chậm
+                        else -> Color.Transparent
+                    }
+                    
+                    // Vẽ hiệu ứng màu nếu có buff
+                    if (playerColor != Color.Transparent) {
+                        drawRect(playerColor, topLeft = Offset(playerLeft, py), size = Size(playerWidth, playerHeight))
+                    }
+                    
+                    playerImg?.let { drawImageScaledCompat(it, playerLeft, py, playerWidth, playerHeight) }
+                        ?: run { drawRect(Color.Red, topLeft = Offset(playerLeft, py), size = Size(playerWidth, playerHeight)) }
                 }
-                
-                playerImg?.let { drawImageScaledCompat(it, playerLeft, py, playerWidth, playerHeight) }
-                    ?: run { drawRect(Color.Red, topLeft = Offset(playerLeft, py), size = Size(playerWidth, playerHeight)) }
             } else {
                 // Dead player (gray)
                 drawRect(Color.Gray, topLeft = Offset(playerLeft, py), size = Size(playerWidth, playerHeight))
@@ -1414,6 +1503,29 @@ fun GameScreen(
                 modifier = Modifier.align(Alignment.TopCenter).padding(top = 8.dp)
             )
             
+            // Lives display - góc trái trên
+            Card(
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(8.dp, 60.dp),
+                colors = CardDefaults.cardColors(
+                    containerColor = Color.Black.copy(alpha = 0.7f)
+                )
+            ) {
+                Row(
+                    modifier = Modifier.padding(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    repeat(MAX_LIVES) { index ->
+                        Text(
+                            text = if (index < currentLives) "❤️" else "🤍",
+                            fontSize = 16.sp
+                        )
+                    }
+                }
+            }
+            
             // Ammo display - góc phải trên
             Card(
                 modifier = Modifier
@@ -1478,6 +1590,7 @@ fun GameScreen(
                                         ItemType.SPEED_BOOST -> "⚡"
                                         ItemType.SPEED_DEBUFF -> "🐌"
                                         ItemType.AMMO_BOOST -> "🔫"
+                                        ItemType.HEART -> "❤️"
                                     },
                                     fontSize = 16.sp
                                 )
@@ -1489,6 +1602,7 @@ fun GameScreen(
                                         ItemType.SPEED_BOOST -> "Nhanh hơn"
                                         ItemType.SPEED_DEBUFF -> "Chậm lại"
                                         ItemType.AMMO_BOOST -> "Tăng đạn"
+                                        ItemType.HEART -> "Hồi tim"
                                     },
                                     color = Color.White,
                                     fontSize = 12.sp,
@@ -1527,7 +1641,8 @@ fun GameScreen(
                 Card(shape = RoundedCornerShape(16.dp)) {
                     Column(Modifier.padding(20.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                         Text("💀 Game Over!", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold, color = Color.Red)
-                        Text("Bạn đã bị quái vật tiêu diệt!")
+                        Text("Bạn đã hết trái tim!")
+                        Text("Trái tim còn lại: $currentLives/$MAX_LIVES")
                         Text("Thời gian sống: ${formatTime(elapsed)}")
                         Spacer(Modifier.height(12.dp))
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

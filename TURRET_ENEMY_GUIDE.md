@@ -96,3 +96,5 @@ Turret Enemy đã thêm một thử thách mới cho game, yêu cầu người c
 
 Hệ thống này làm cho game trở nên thú vị và thử thách hơn, đặc biệt ở level HARD với 3 turrets cùng hoạt động.
 
+
+
